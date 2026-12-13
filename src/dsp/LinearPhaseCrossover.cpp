@@ -4,40 +4,70 @@ void LinearPhaseCrossover::prepare (double sampleRate, int maxBlockSize, int num
                                     Param::LinearQuality quality)
 {
     sampleRate_ = sampleRate;
+    maxBlock_   = juce::jmax (16, maxBlockSize);
     numCh_      = juce::jmax (1, numChannels);
-    quality_    = quality;
+    setQuality (quality);
 
-    const int N = fftSizeForQuality (quality);
-    for (auto& f : filters_)
-        f.prepare (N, maxBlockSize, numCh_);
-    designValid_ = false;          // 新 FFT 尺寸 → 核需重装
+    // 预分配全部三档质量（Low 2048 / Medium 4096 / High 8192）的 FIR 引擎，
+    // 运行时在播放中切换 Linear Quality 零堆内存分配、零跨线程容器重分配竞争。
+    const Param::LinearQuality qs[3] = {
+        Param::LinearQuality::Low,
+        Param::LinearQuality::Medium,
+        Param::LinearQuality::High
+    };
+    for (int qi = 0; qi < 3; ++qi)
+    {
+        const int N = fftSizeForQuality (qs[qi]);
+        const int B = N / 2;
+        const int order = juce::roundToInt (std::log2 ((float) N));
+        const size_t fifoCap = (size_t) B * 2 + (size_t) juce::jmax (4096, maxBlock_) + 64;
+
+        auto& sf = sharedForward_[qi];
+        sf.fftSize    = N;
+        sf.blockSize  = B;
+        sf.forwardFft = std::make_unique<juce::dsp::FFT> (order);
+        sf.inFifo.assign ((size_t) numCh_, Ring<float> (fifoCap));
+        sf.fftTimeBuf.assign ((size_t) N, {});
+        sf.fftFreqBuf.assign ((size_t) N, {});
+
+        for (auto& f : filtersByQuality_[qi])
+            f.prepare (N, maxBlock_, numCh_);
+        designValid_[qi] = false;
+    }
 }
 
 void LinearPhaseCrossover::reset()
 {
-    for (auto& f : filters_)
-        f.reset();
+    for (int qi = 0; qi < 3; ++qi)
+    {
+        for (auto& fifo : sharedForward_[qi].inFifo)
+            fifo.clear();
+        for (auto& f : filtersByQuality_[qi])
+            f.reset();
+    }
 }
 
 void LinearPhaseCrossover::setParameters (float xover1, float xover2, float xover3, int slopeDb)
 {
-    if (designValid_ && xover1 == lastX1_ && xover2 == lastX2_
-        && xover3 == lastX3_ && slopeDb == lastSlope_)
+    const int qi = juce::jlimit (0, 2, activeQuality_.load (std::memory_order_acquire));
+    if (designValid_[qi] && xover1 == lastX1_[qi] && xover2 == lastX2_[qi]
+        && xover3 == lastX3_[qi] && slopeDb == lastSlope_[qi])
         return;                                     // 无变化：跳过 FFT 重设计
 
     std::vector<float> kL, kLM, kHM, kH;
     int L = 0, D = 0;
     designBandKernels (sampleRate_, xover1, xover2, xover3, slopeDb,
-                       fftSizeForQuality (quality_), kL, kLM, kHM, kH, L, D);
+                       fftSizeForQuality ((Param::LinearQuality) qi), kL, kLM, kHM, kH, L, D);
 
-    filters_[0].setImpulseResponse (kL.data(),  L);
-    filters_[1].setImpulseResponse (kLM.data(), L);
-    filters_[2].setImpulseResponse (kHM.data(), L);
-    filters_[3].setImpulseResponse (kH.data(),  L);
+    auto& flt = filtersByQuality_[qi];
+    flt[0].setImpulseResponse (kL.data(),  L);
+    flt[1].setImpulseResponse (kLM.data(), L);
+    flt[2].setImpulseResponse (kHM.data(), L);
+    flt[3].setImpulseResponse (kH.data(),  L);
 
-    lastX1_ = xover1; lastX2_ = xover2; lastX3_ = xover3;
-    lastSlope_ = slopeDb;
-    designValid_ = true;
+    lastX1_[qi] = xover1; lastX2_[qi] = xover2; lastX3_[qi] = xover3;
+    lastSlope_[qi] = slopeDb;
+    designValid_[qi] = true;
 }
 
 void LinearPhaseCrossover::process (const float* const* input,
@@ -45,10 +75,68 @@ void LinearPhaseCrossover::process (const float* const* input,
                                     float* const* bandHM, float* const* bandH,
                                     int numChannels, int numSamples) noexcept
 {
-    filters_[0].process (input, bandL,  numChannels, numSamples);
-    filters_[1].process (input, bandLM, numChannels, numSamples);
-    filters_[2].process (input, bandHM, numChannels, numSamples);
-    filters_[3].process (input, bandH,  numChannels, numSamples);
+    const int qi  = juce::jlimit (0, 2, activeQuality_.load (std::memory_order_acquire));
+    auto&     flt = filtersByQuality_[qi];
+    auto&     sf  = sharedForward_[qi];
+
+    if (! flt[0].ready() || sf.forwardFft == nullptr)
+    {
+        for (int ch = 0; ch < numChannels; ++ch)
+        {
+            juce::FloatVectorOperations::clear (bandL[ch],  numSamples);
+            juce::FloatVectorOperations::clear (bandLM[ch], numSamples);
+            juce::FloatVectorOperations::clear (bandHM[ch], numSamples);
+            juce::FloatVectorOperations::clear (bandH[ch],  numSamples);
+        }
+        return;
+    }
+
+    const int chans     = juce::jmin (numChannels, numCh_);
+    const int blockSize = sf.blockSize;
+    const int fftSize   = sf.fftSize;
+
+    for (int ch = 0; ch < chans; ++ch)
+    {
+        auto& inFifo = sf.inFifo[(size_t) ch];
+        const float* inPtr = input[ch];
+        int pos = 0;
+
+        while (pos < numSamples)
+        {
+            const int chunk = juce::jmin (blockSize, numSamples - pos);
+            inFifo.push (inPtr + pos, (size_t) chunk);
+
+            while ((int) inFifo.size() >= blockSize)
+            {
+                for (int i = 0; i < blockSize; ++i)
+                    sf.fftTimeBuf[(size_t) i] = std::complex<float> (inFifo[(size_t) i], 0.0f);
+                for (int i = blockSize; i < fftSize; ++i)
+                    sf.fftTimeBuf[(size_t) i] = std::complex<float> {};
+
+                inFifo.advanceRead ((size_t) blockSize);
+
+                // 每声道每块仅做 1 次正向 FFT，4 个频段共享同一份输入频谱 sf.fftFreqBuf
+                sf.forwardFft->perform (sf.fftTimeBuf.data(), sf.fftFreqBuf.data(), false);
+
+                for (int b = 0; b < 4; ++b)
+                    flt[(size_t) b].processSharedSpectrumBlock (ch, sf.fftFreqBuf.data());
+            }
+
+            flt[0].popOutputSamples (ch, bandL[ch]  + pos, chunk);
+            flt[1].popOutputSamples (ch, bandLM[ch] + pos, chunk);
+            flt[2].popOutputSamples (ch, bandHM[ch] + pos, chunk);
+            flt[3].popOutputSamples (ch, bandH[ch]  + pos, chunk);
+            pos += chunk;
+        }
+    }
+
+    for (int ch = chans; ch < numChannels; ++ch)
+    {
+        juce::FloatVectorOperations::clear (bandL[ch],  numSamples);
+        juce::FloatVectorOperations::clear (bandLM[ch], numSamples);
+        juce::FloatVectorOperations::clear (bandHM[ch], numSamples);
+        juce::FloatVectorOperations::clear (bandH[ch],  numSamples);
+    }
 }
 
 void LinearPhaseCrossover::designBandKernels (double sampleRate,

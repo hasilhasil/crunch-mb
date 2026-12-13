@@ -92,6 +92,12 @@ void CrossoverBank::prepare (double sampleRate, int maxBlockSize, int numChannel
     reset();
 }
 
+void CrossoverBank::setSampleRate (double sampleRate) noexcept
+{
+    sampleRate_ = juce::jmax (1.0, sampleRate);
+    linear_.setSampleRate (sampleRate_);
+}
+
 void CrossoverBank::reset()
 {
     for (auto& row : splits_)
@@ -115,14 +121,15 @@ void CrossoverBank::setParameters (float xover1, float xover2, float xover3, int
 
     if (mode == Param::PhaseMode::Linear)
     {
-        if (! linearReady_ || quality != quality_)
+        if (! linearReady_)
         {
-            quality_    = quality;
-            linear_.prepare (sampleRate_, maxBlock_, numCh_, quality_);
+            linear_.prepare (sampleRate_, maxBlock_, numCh_, quality);
             linear_.reset();
             linearReady_ = true;
         }
-        linear_.setParameters (xover1, xover2, xover3, slopeDb);   // FIR 设计（消息线程）
+        quality_ = quality;
+        linear_.setQuality (quality_);
+        linear_.setParameters (xover1, xover2, xover3, slopeDb);   // FIR 设计（消息线程，双缓冲槽位切换）
     }
     else
     {

@@ -58,6 +58,7 @@ private:
     static constexpr int kFifoExtra = 4096;        // 容纳单个宿主块 + 余量
     std::vector<float> fifo_;
     int fifoRead_ = 0, fifoWrite_ = 0, fifoAvail_ = 0, fifoCap_ = 0;
+    int ringWrite_ = 0;                            // windowLinear_ 滚动环写指针（O(1) 避免 4096/8192 大窗 memmove）
 
     inline void fifoAdvance (int n) noexcept
     {
@@ -86,6 +87,9 @@ private:
 
     std::vector<float> binLevelsDb_;
     std::vector<float> prevLevelsDb_;
+    std::vector<float> binPower_;
+    std::vector<float> tiltDb_;
+    float lastTiltTable_ = -999.0f;
     std::vector<float> hopPeakMag_;
     std::vector<float> displayScratchDb_;
     bool hasFrame_ = false;

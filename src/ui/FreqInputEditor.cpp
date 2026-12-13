@@ -15,6 +15,7 @@ void FreqInputEditor::open (int divider, int band, float x, float y)
     text_.clear();
     cursorVisible_ = true;
     lastBlinkMs_ = juce::Time::getMillisecondCounter();
+    setVisible (true);
     repaint();
 }
 
@@ -34,15 +35,11 @@ void FreqInputEditor::close (bool apply)
         }
         t = t.trim();
 
-        // Phase（R16 修复）：空输入/纯空白时**放弃应用**，不要当成 0。
-        // 此前空文本经 getFloatValue() 得 0，再被 jlimit(20,20000,0) 钳成
-        // 20 Hz——用户双击输入框后直接按回车（本意是取消），频率被静默
-        // 改到最低值。空输入应视为"无输入"，保持原值不变。
         if (t.isEmpty())
         {
             active_ = false;
             text_.clear();
-            repaint();
+            setVisible (false);
             return;
         }
 
@@ -51,7 +48,7 @@ void FreqInputEditor::close (bool apply)
     }
     active_ = false;
     text_.clear();
-    repaint();
+    setVisible (false);
 }
 
 bool FreqInputEditor::keyPressed (const juce::KeyPress& key)
@@ -126,10 +123,10 @@ void FreqInputEditor::paint (juce::Graphics& g)
         g.drawRoundedRectangle (box, 5.0f * s, 1.2f * s);
     }
 
-    // 文本 + 闪烁光标
+    // 文本 + 闪烁光标（频率数字与 kHz 输入保持原英文字体）
     const juce::String label = text_ + (cursorVisible_ ? "|" : " ");
     g.setColour (pal_.text);
-    g.setFont (MBTheme::font (MBTheme::uiMedium(), 13.0f * s));
+    g.setFont (MBTheme::latinFont (MBTheme::uiMedium(), 13.0f * s));
     g.drawText (label, box, juce::Justification::centred);
 
     // 单位提示（来自当前激活语言包）

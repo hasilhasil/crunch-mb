@@ -10317,7 +10317,7 @@ static int runVst3Smoke(const juce::String& path, const juce::String& snapshotPa
     format.findAllTypesForFile(descriptions,path);
     check(descriptions.size()==1,"VST3 bundle scan",path);
     if(descriptions.isEmpty()) return 1;
-    check(descriptions[0]->name=="Crunch MB" && descriptions[0]->manufacturerName=="Kilo", "VST3 identifies Crunch MB / Kilo");
+    check(descriptions[0]->name=="Crunch MB" && descriptions[0]->manufacturerName=="Hasil", "VST3 identifies Crunch MB / Hasil");
     check(!descriptions[0]->isInstrument,"VST3 is scanned as an effect");
     juce::String error;
     auto instance=format.createInstanceFromDescription(*descriptions[0],48000.0,512,error);
@@ -11230,6 +11230,7 @@ static void testFourPackUiAndNeumorphism()
             dv.snapPanelsForTest();
         }
 
+        CrunchMBAudioProcessor::setGlobalUiPrefsEnabledForTest (false);
         mb->setEditorActive (false);
         mb2->setEditorActive (false);
     }

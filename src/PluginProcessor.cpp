@@ -137,7 +137,8 @@ void CrunchMBAudioProcessor::applyStructure()
     sp.oversampling = Param::oversamplingIndexToFactor (
         choiceIndex (apvts.getRawParameterValue (Param::ID::oversampling)));   // 2026-10-14
 
-    const juce::SpinLock::ScopedLockType sl (dspLock_);
+    // MultibandDSP / CrossoverBank / LinearPhaseCrossover / BiquadFilter 均已采用
+    // 预分配缓冲 + 双缓冲系数/频域核原子槽位切换，消息线程无需阻塞等待音频线程锁。
     dsp_.setStructure (sp);
 }
 
@@ -193,7 +194,7 @@ void CrunchMBAudioProcessor::setGlobalUiPrefsEnabledForTest (bool enabled) noexc
 juce::File CrunchMBAudioProcessor::globalUiPrefsFile()
 {
     return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
-        .getChildFile ("Kilo")
+        .getChildFile ("Hasil")
         .getChildFile ("CrunchMB")
         .getChildFile ("ui_preferences.xml");
 }
@@ -202,9 +203,19 @@ void CrunchMBAudioProcessor::loadGlobalUiPrefs() noexcept
 {
     if (! gGlobalUiPrefsEnabled)
         return;
-    const auto file = globalUiPrefsFile();
+    auto file = globalUiPrefsFile();
     if (! file.existsAsFile())
-        return;
+    {
+        // 兼容迁移原 Kilo 目录下的历史 UI 偏好文件
+        const auto legacy = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                                .getChildFile ("Kilo")
+                                .getChildFile ("CrunchMB")
+                                .getChildFile ("ui_preferences.xml");
+        if (legacy.existsAsFile())
+            file = legacy;
+        else
+            return;
+    }
     if (auto xml = juce::XmlDocument::parse (file))
     {
         if (xml->hasTagName ("CrunchMBUiPrefs"))
@@ -499,11 +510,8 @@ void CrunchMBAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
     // ---- 标量参数（APVTS 原子读，TECH_SPEC §4.2）→ DSP ----
     MultibandDSP::ScalarParams sp;
     readScalars (sp);
-    {
-        const juce::SpinLock::ScopedLockType sl (dspLock_);
-        dsp_.updateScalars (sp);
-        dsp_.process (chPtr, numSamples, scCh > 0 ? scPtr : nullptr, scCh, safeCh);
-    }
+    dsp_.updateScalars (sp);
+    dsp_.process (chPtr, numSamples, scCh > 0 ? scPtr : nullptr, scCh, safeCh);
 
     // ---- 清理非主通道残留（输入侧多余通道，防陈旧数据） ----
     for (int ch = safeCh; ch < buffer.getNumChannels(); ++ch)

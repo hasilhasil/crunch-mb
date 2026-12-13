@@ -41,7 +41,7 @@ struct EditorLayout
 
     juce::Rectangle<float> power() const        { return { 145 * scale, 8 * scale, 30 * scale, 30 * scale }; }
     juce::Rectangle<float> theme() const        { return { plotRight() + 7 * scale, 8 * scale, 30 * scale, 30 * scale }; }
-    juce::Rectangle<float> range() const        { return { plotRight() - 89 * scale, 8 * scale, 80 * scale, 30 * scale }; }
+    juce::Rectangle<float> range() const        { return { plotRight() - 121 * scale, 8 * scale, 112 * scale, 30 * scale }; }
     juce::Rectangle<float> linkedButton() const { return { range().getX() - 169 * scale, 8 * scale, 160 * scale, 30 * scale }; }
 
     /** 顶栏预设选择窗口槽位（与右侧 A/B 对比按钮成组居中于电源键与 LINKED CONTROL 之间） */
@@ -81,22 +81,21 @@ struct EditorLayout
         return { (plotRight() - w) * 0.5f, globalTop() - h - 42 * scale, w, h };
     }
 
-    /** 右上角设置按钮展开的唯一新版「四包正交组合 + MIDI Learn」菜单卡片（已移除旧 4 行主题菜单） */
+    /** 右上角设置按钮展开的主题卡片（Layout 已随 Classic/Neumorphism 自动绑定，不再暴露独立切换行） */
     juce::Rectangle<float> packSwitcherCard() const
     {
         const float w = 340.0f * scale;
-        const float h = 380.0f * scale;
+        const float h = 334.0f * scale;
         const float x = juce::jmax (10.0f * scale, width - w - 8.0f * scale);
         const float y = topHeight() + 4.0f * scale;
         return { x, y, w, h };
     }
 
     /**
-     * 四包切换卡片内部按钮槽位：
+     * 主题切换卡片内部按钮槽位（Layout 已与 Theme 自动绑定并从菜单中移除）：
      *   section 0 = Preset（2 项：0=Neumorphism Studio, 1=Classic Pro Dark）
      *   section 1 = Theme Pack（2 项：0=Classic, 1=Neumorphism）
      *   section 2 = Palette Pack（6 项：0..5 = Blue/Red/Cream/NeuLight/NeuTeal/NeuDark，3列×2行）
-     *   section 3 = Layout Pack（2 项：0=Standard, 1=Sculpted）
      *   section 4 = Locale Pack（2 项：0=en-US, 1=zh-CN）
      *   section 5 = Rollback（1 项：0=Rollback Last Swap）
      *   section 6 = MIDI Learn（1 项：0=MIDI Learn Toggle）
@@ -131,18 +130,17 @@ struct EditorLayout
         }
         if (section == 3)
         {
-            const float cellW = (innerW - 6.0f * scale) * 0.5f;
-            return { x0 + optionIndex * (cellW + 6.0f * scale), y0 + 204.0f * scale, cellW, btnH };
+            return {};
         }
         if (section == 4)
         {
             const float cellW = (innerW - 6.0f * scale) * 0.5f;
-            return { x0 + optionIndex * (cellW + 6.0f * scale), y0 + 250.0f * scale, cellW, btnH };
+            return { x0 + optionIndex * (cellW + 6.0f * scale), y0 + 204.0f * scale, cellW, btnH };
         }
         if (section == 5)
-            return { x0, y0 + 294.0f * scale, innerW, 28.0f * scale };
+            return { x0, y0 + 248.0f * scale, innerW, 28.0f * scale };
 
         // section == 6: MIDI Learn
-        return { x0, y0 + 332.0f * scale, innerW, 28.0f * scale };
+        return { x0, y0 + 286.0f * scale, innerW, 28.0f * scale };
     }
 };

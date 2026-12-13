@@ -768,6 +768,22 @@ private:
     int  hoverBand_ = -1;
     int  hoverDotBand_ = -1;         // C4：hover 的频点所在段（tooltip 开关）
     int  hoverDividers_ = -1;        // C2：hover/拖动中的分割线（主题色高亮）
+    int  lastHoveredChromeId_ = -1;  // 顶栏/底栏/段内按钮的悬停标识（仅变化时局部重绘）
+    juce::Rectangle<int> lastHoveredChromeRect_;
+    juce::uint32 lastDragSyncMs_ = 0;
+    float brandCrunchWidth_ = 0.0f;
+    float brandCrunchScale_ = 0.0f;
+    std::array<float, 5> globalLabelWidths_ {};
+    float globalLabelScale_ = 0.0f;
+    int   globalLabelLocale_ = -1;
+
+    // 稳态背景+网格层缓存（Opt 5b：仅在尺寸稳定且量程已收敛时启用，缩放期间零分配，复用单张 Image 容量）
+    juce::Image staticPlotBgCache_;
+    int         staticPlotBgW_        = 0;
+    int         staticPlotBgH_        = 0;
+    juce::uint32 staticPlotBgRev_     = 0;
+    float       staticPlotBgRange_    = -1.0f;
+    int         staticPlotStableHits_ = 0;
 
     // ---- Phase 4.4 交互状态 ----
     enum class DragMode { None, Divider, Makeup, Range, DotFreq, BandSweep, OutputGain };
@@ -922,6 +938,8 @@ private:
     int  presetHoverCategory_ = 0;
     int  presetHoverItem_     = -1;
     bool presetHoverSaveAs_   = false;
+    Tween abSlideTween_;
+    bool  lastAbSlotB_        = false;
     juce::Rectangle<float> presetPrimaryRect() const;
     juce::Rectangle<float> presetSecondaryRect() const;
     juce::Rectangle<float> presetCategoryRowRect (int cat) const;
@@ -1075,6 +1093,8 @@ private:
     // ---- Phase 4.3：仿 EQ 动态曲线 ----
     static constexpr int kCurvePoints = 241;
     std::vector<float> curveFreqs_;
+    std::array<float, kCurvePoints> curveScreenX_ {};
+    bool  curveScreenXValid_ = false;
     std::array<std::array<float, kCurvePoints>, 4> bandWeights_ {};
     std::array<float, kCurvePoints> curveDb_ {};
     std::array<float, 4> bandGainTotalDb_ {};       // 段增益+Makeup（每帧）

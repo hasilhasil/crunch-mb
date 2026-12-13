@@ -2,6 +2,7 @@
 
 #include <JuceHeader.h>
 
+#include <atomic>
 #include <complex>
 
 #include "../Parameters.h"
@@ -15,13 +16,15 @@ struct BiquadCoefficients
 class BiquadFilter
 {
 public:
-    void setCoefficients (const BiquadCoefficients& c)
+    void setCoefficients (const BiquadCoefficients& c) noexcept
     {
-        b0_ = c.b0; b1_ = c.b1; b2_ = c.b2;
-        a1_ = c.a1; a2_ = c.a2;
+        const int next = writeSlot_ & 1;
+        slots_[next] = c;
+        activeSlot_.store (next, std::memory_order_release);
+        writeSlot_ = next ^ 1;
     }
 
-    void reset()
+    void reset() noexcept
     {
         z1_ = 0.0;
         z2_ = 0.0;
@@ -29,29 +32,41 @@ public:
 
     float processSample (float x) noexcept
     {
-        const double in  = (double) x;
-        const double y   = b0_ * in + z1_;
-        z1_ = b1_ * in - a1_ * y + z2_;
-        z2_ = b2_ * in - a2_ * y;
+        const auto& c   = slots_[activeSlot_.load (std::memory_order_relaxed) & 1];
+        const double in = (double) x;
+        const double y  = c.b0 * in + z1_;
+        z1_ = c.b1 * in - c.a1 * y + z2_;
+        z2_ = c.b2 * in - c.a2 * y;
         return (float) y;
     }
 
     void processBlock (float* data, int numSamples) noexcept
     {
+        const auto& c = slots_[activeSlot_.load (std::memory_order_acquire) & 1];
+        double z1 = z1_, z2 = z2_;
         for (int i = 0; i < numSamples; ++i)
-            data[i] = processSample (data[i]);
+        {
+            const double in = (double) data[i];
+            const double y  = c.b0 * in + z1;
+            z1 = c.b1 * in - c.a1 * y + z2;
+            z2 = c.b2 * in - c.a2 * y;
+            data[i] = (float) y;
+        }
+        z1_ = z1;
+        z2_ = z2;
     }
 
     std::complex<float> responseAt (float freqHz, float sampleRate) const
     {
-        const double w = juce::MathConstants<double>::twoPi * freqHz / sampleRate;
+        const auto& c   = slots_[activeSlot_.load (std::memory_order_acquire) & 1];
+        const double w  = juce::MathConstants<double>::twoPi * freqHz / sampleRate;
         const std::complex<double> z1 (std::cos (w), -std::sin (w));
         const std::complex<double> z2 (std::cos (2.0 * w), -std::sin (2.0 * w));
 
-        const std::complex<double> num (b0_ + b1_ * z1.real() + b2_ * z2.real(),
-                                        b1_ * z1.imag() + b2_ * z2.imag());
-        const std::complex<double> den (1.0 + a1_ * z1.real() + a2_ * z2.real(),
-                                        a1_ * z1.imag() + a2_ * z2.imag());
+        const std::complex<double> num (c.b0 + c.b1 * z1.real() + c.b2 * z2.real(),
+                                        c.b1 * z1.imag() + c.b2 * z2.imag());
+        const std::complex<double> den (1.0 + c.a1 * z1.real() + c.a2 * z2.real(),
+                                        c.a1 * z1.imag() + c.a2 * z2.imag());
 
         const auto h = num / den;
         return std::complex<float> ((float) h.real(), (float) h.imag());
@@ -232,7 +247,8 @@ public:
     }
 
 private:
-    double b0_ = 1.0, b1_ = 0.0, b2_ = 0.0;
-    double a1_ = 0.0, a2_ = 0.0;
+    BiquadCoefficients slots_[2] {};
+    std::atomic<int> activeSlot_ { 0 };
+    int writeSlot_ = 1;
     double z1_ = 0.0, z2_ = 0.0;
 };

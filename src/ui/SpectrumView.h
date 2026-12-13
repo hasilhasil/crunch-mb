@@ -50,10 +50,17 @@ public:
     bool updateFromEngine();
 
     /** 坐标/尺寸变化 → 强制下次重建。 */
-    void invalidate() { pathsValid_ = false; }
+    void invalidate() { pathsValid_ = false; xCoordsValid_ = false; }
 
     /** Analyzer Pre/Post 开关。 */
-    void setLayerVisible (bool pre, bool post) { preOn_ = pre; postOn_ = post; }
+    void setLayerVisible (bool pre, bool post)
+    {
+        if (preOn_ == pre && postOn_ == post)
+            return;
+        preOn_  = pre;
+        postOn_ = post;
+        pathsValid_ = false;
+    }
 
     void setTheme (MBTheme::Theme t) { pal_ = MBTheme::palette (t); }
 
@@ -75,6 +82,8 @@ private:
     static constexpr int kPoints = SpectrumEngine::kDisplayPoints;
 
     std::vector<float> freqs_;
+    std::array<float, kPoints> cachedX_ {};
+    bool xCoordsValid_ = false;
     juce::uint32 freqsVersion_ = 0;
     std::array<float, kPoints> pre_ {}, post_ {};
     bool hasFrame_ = false;

@@ -31,21 +31,24 @@ endif()
 
 add_subdirectory("${JUCE_DIR}" JUCE)
 
-# ---------- 字体二进制数据（全局统一为 Google Sans Flex） ----------
+# ---------- 字体二进制数据（西文 Google Sans Flex + 中文 SIL OFL 思源黑体 Noto Sans SC） ----------
 set(FONT_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/Fonts/GoogleSansFlex-Regular.ttf"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/Fonts/GoogleSansFlex-Medium.ttf"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/Fonts/GoogleSansFlex-SemiBold.ttf"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/Fonts/GoogleSansFlex-Bold.ttf")
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/Fonts/GoogleSansFlex-Bold.ttf"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/Fonts/NotoSansSC-Regular.ttf"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/Fonts/NotoSansSC-Medium.ttf"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/Fonts/NotoSansSC-Bold.ttf")
 juce_add_binary_data(CrunchMBData SOURCES ${FONT_SOURCES})
 
 # ---------- 插件目标 ----------
 juce_add_plugin(CrunchMB
     PRODUCT_NAME              "Crunch MB"
-    COMPANY_NAME              "Kilo"
-    BUNDLE_ID                 com.kilo.crunchmb
+    COMPANY_NAME              "Hasil"
+    BUNDLE_ID                 com.hasil.crunchmb
+    # Keep 4-char manufacturer/plugin code fixed so VST3 primary CID stays ABCDEF019182FAEB4B696C6F4B376D42
     PLUGIN_MANUFACTURER_CODE  Kilo
-    # Fixed identity from 1.0.4 onward. Do not regenerate per build/version.
     PLUGIN_CODE               K7mB
     FORMATS                   VST3 Standalone
     VERSION                   1.0.4

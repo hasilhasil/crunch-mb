@@ -34,13 +34,12 @@ namespace UiPack
         {
             const float d    = spec.offset * scale;
             const float blur = spec.blur   * scale;
-            const int   passes = 6;
+            const int   passes = 3;
 
             if (d > 0.1f && opacity > 0.01f)
             {
-                // 6 层平方衰减柔化核（Gaussian-like falloff）：外圈宽扩散低权重、内圈平滑过渡，
-                // 消除原 4 层窄带线性硬叠造成的左上角刺眼白圈。
-                constexpr float kNormSum = 2.277778f; // sum_{i=1..6} ((7 - i)/6)^2
+                // 3 层平方衰减柔化核：保留同等柔和外阴影过渡，将 Direct2D 几何填充批次直接减半
+                constexpr float kNormSum = 1.555556f; // sum_{i=1..3} ((4 - i)/3)^2 = 1 + 4/9 + 1/9
                 for (int i = passes; i >= 1; --i)
                 {
                     const float t      = (float) i / (float) passes;
@@ -83,6 +82,7 @@ namespace UiPack
         }
 
         /** 绘制内凹（Intruded / Inset）圆角矩形：裁剪内壁左上暗影 + 右下亮高光 */
+        /** 绘制内凹（Intruded / Inset）圆角矩形：精确恢复圆角几何裁剪 + 左上暗影 + 右下高光 */
         static void drawInsetRect (juce::Graphics& g,
                                    juce::Rectangle<float> rect,
                                    float cornerRadius,
@@ -106,12 +106,8 @@ namespace UiPack
 
             const float d    = juce::jmax (1.0f, spec.offset * scale);
             const float blur = juce::jmax (2.0f, spec.blur   * scale);
-            const int   passes = 5;
+            const int   passes = 3;
 
-            // 数学精确的 CSS inset 阴影：
-            //   将外扩 strokeW*0.5 的圆角框向 (+shift,+shift) 平移后描边，
-            //   其左/上内壁精确探入 rect 内部 shift 像素，而右/下内壁远离 rect 零侵入；
-            //   向 (-shift,-shift) 平移则精确照亮右/下内壁。
             for (int i = 1; i <= passes; ++i)
             {
                 const float t       = (float) i / (float) passes;
@@ -131,6 +127,61 @@ namespace UiPack
                     g.setColour (pal.insetLight.withMultipliedAlpha (spec.lightAlpha * w * opacity));
                     g.drawRoundedRectangle (outer.translated (-shift, -shift),
                                             cornerRadius + strokeW * 0.35f, strokeW);
+                }
+            }
+        }
+
+        /** 绘制四个外角圆角反向遮罩（用整数矩形裁剪绘完内部高频动态曲线/频谱后，以零 ID2D1Layer 代价精准切出丝滑圆角并叠上内凹边框阴影） */
+        static void drawRoundedWellCornerMaskAndRim (juce::Graphics& g,
+                                                     juce::Rectangle<float> well,
+                                                     float cornerRadius,
+                                                     const PaletteTokens& pal,
+                                                     const DualShadowSpec& spec,
+                                                     float scale = 1.0f)
+        {
+            if (cornerRadius <= 0.5f)
+                return;
+
+            // 1. 仅在四个圆角的小方块内抠除越出圆角弧线的像素（还原外底板 bg 色），完全不覆盖中心频谱
+            {
+                juce::Path mask;
+                mask.setUsingNonZeroWinding (false); // Even-Odd 奇偶规则：外框减圆角内框 = 四个角块
+                mask.addRectangle (well.expanded (2.0f));
+                mask.addRoundedRectangle (well, cornerRadius);
+                g.setColour (pal.bg);
+                g.fillPath (mask);
+            }
+
+            // 2. 在圆角内壁补上柔和内凹边缘暗影与右下高光，使动态频谱嵌入凹槽内部而非浮在凹槽之上
+            {
+                juce::Graphics::ScopedSaveState ss (g);
+                juce::Path clip;
+                clip.addRoundedRectangle (well, cornerRadius);
+                g.reduceClipRegion (clip);
+
+                const float d    = juce::jmax (1.0f, spec.offset * scale);
+                const float blur = juce::jmax (2.0f, spec.blur   * scale);
+                const int   passes = 3;
+                for (int i = 1; i <= passes; ++i)
+                {
+                    const float t       = (float) i / (float) passes;
+                    const float shift   = d * t;
+                    const float strokeW = blur * 1.35f + shift * 2.0f;
+                    const float w       = (1.15f - 0.65f * t) / (float) passes;
+                    const auto  outer   = well.expanded (strokeW * 0.5f);
+
+                    if (spec.darkAlpha > 0.001f)
+                    {
+                        g.setColour (pal.insetDark.withMultipliedAlpha (spec.darkAlpha * w));
+                        g.drawRoundedRectangle (outer.translated (shift, shift),
+                                                cornerRadius + strokeW * 0.35f, strokeW);
+                    }
+                    if (spec.lightAlpha > 0.001f)
+                    {
+                        g.setColour (pal.insetLight.withMultipliedAlpha (spec.lightAlpha * w));
+                        g.drawRoundedRectangle (outer.translated (-shift, -shift),
+                                                cornerRadius + strokeW * 0.35f, strokeW);
+                    }
                 }
             }
         }

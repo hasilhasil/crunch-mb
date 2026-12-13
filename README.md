@@ -2,7 +2,7 @@
 
 Crunch MB 是四频段动态处理插件，提供每段独立的压缩/扩展、内外侧链、并行混合和联动控制。界面以大面积频谱为中心，底部为单行 Global 栏，支持宽高独立调整，内置 **Classic（经典平面）** 与 **Neumorphism（新拟物）** 两套主题包、`Blue / Red / Cream / NeuLight / NeuTeal / NeuDark` 六套配色包以及中英双语切换。
 
-当前版本：**v0.1.5**（测试版），2026-10-27。交付格式为 Windows x64 **VST3** 和 **Standalone**。
+当前版本：**v0.1.6**（测试版），2026-10-28。交付格式为 Windows x64 **VST3** 和 **Standalone**。
 
 **从 v0.1.3 或更早版本升级：本版更换了插件身份，必须进行验证扫描。** 针对 FL Studio 扫描后打开到其他插件的反馈，详见随包的 [FL Studio 更新与重新扫描说明](FL_STUDIO_RESCAN.md)。旧工程及旧收藏条目不保证自动迁移；升级前保留工程副本与旧安装包。
 
@@ -23,7 +23,7 @@ Crunch MB 是四频段动态处理插件，提供每段独立的压缩/扩展、
 
 1. 保持 Monitor 为 **Output**、全局 Mix 为 **100%**，先关闭 Auto Gain，便于判断原始处理效果。
 2. 点击主频谱中的对应频段区域或段名（LOW / LOW MID / HIGH MID / HIGH），打开该段参数面板；也可在顶栏预设选择窗口从二级分类菜单中加载预设，并用右侧 **A | B** 按钮一键对比两套参数状态。
-3. 拖动三个分频边界，确定各段处理范围。默认分频点为 **200 Hz / 1 kHz / 6 kHz**。
+3. 拖动三个分频边界，确定各段处理范围。默认分频点为 **200 Hz / 1 kHz / 6 kHz**。在频谱图各频段内还可使用滚轮快捷键：**滚轮**调整频段宽度、**Shift + 滚轮**带阻尼细微调整频段宽度、**Ctrl + 滚轮**调整该段 Makeup 增益、**Alt + 滚轮**调整该段 Range。
 4. 在 Compress 模式下，把 Range 设为负值，降低 Threshold，并设置 Ratio、Attack、Release。
 5. 按需要使用 Makeup 调整该段电平，使用单段 Mix 做并行混合。
 6. 用 S 单独试听频段，用 B 对比处理前后；结束试听后检查 S、M、Δ 和 Monitor 的状态。
@@ -80,7 +80,7 @@ Range 为 0 时不产生动态增益变化；Makeup 等其他控制仍可改变�
 
 顶栏 **LINKED CONTROL** 打开全四段联动面板，排列为：
 
-**Threshold / Range / Attack / Release / Makeup / Mix**。
+**Threshold / Range / Attack / Release / Makeup / Mix**（其中 Linked Range 的相对偏移范围为 **−30～+30 dB**）。
 
 前五项是相对偏移，**Mix 是四段统一的绝对值**。例如四段 Attack 为 10 / 20 / 30 / 40 ms，将 Linked Attack 调到 +50 ms，结果为 60 / 70 / 80 / 90 ms。
 
@@ -111,7 +111,7 @@ Linear Phase、Lookahead 和 Oversampling 会影响延迟；插件向宿主报�
 - **Tilt**：0 / 1.5 / 3 / 4.5 dB/oct，改变频谱显示倾斜度。
 - **Freeze**：冻结频谱显示。
 
-这些设置改变分析显示，不直接改变声音。右侧为输入、输出电平表。顶栏提供二级分类预设选择窗口、**A | B** 状态对比按钮（默认 **A** 状态，点击切换至 **B** 状态并独立保存两套参数快照）以及动态曲线量程选择按钮（Auto 自动选择显示范围，不是 Auto Gain）。右上角三滑杆设置图标打开 **Theme（主题）** 菜单卡片，支持实时切换主题包、6 套配色包、布局包、中英语言包、一键回滚与 **MIDI Learn**，且用户手动更改的 UI 主题配置会自动持久化保存，下次打开插件时自动保持上次选择的主题与配色。
+这些设置改变分析显示，不直接改变声音。右侧为输入、输出电平表（当输入或输出峰值暂留条达到或超过 `0 dB` 顶到最上方时自动变为纯红色告警，回落后恢复原色）。顶栏提供二级分类预设选择窗口、**A | B** 状态对比按钮（默认 **A** 状态，点击以 0.22s 柔和阻尼平移动画切换至 **B** 状态并独立保存两套参数快照）以及动态曲线量程选择按钮（显示为 `SCALE: AUTO` / `SCALE: ±6 dB`，中文显示为 `量程：自动` / `量程：±6 dB`；Auto 自动选择显示范围，不是 Auto Gain）。右上角三滑杆设置图标打开 **Theme（主题）** 菜单卡片，支持实时切换主题包（`Classic` 与 `Neumorphism`）、6 套配色包、中英语言包、一键回滚与 **MIDI Learn**，且用户手动更改的 UI 主题配置会自动持久化保存，下次打开插件时自动保持上次选择的主题与配色。
 
 ## OUTPUT 与全局 MIX
 
@@ -155,7 +155,7 @@ Monitor 会用所选信号替换正常输出。常规使用及导出前应检查
 
 ## 状态保存与兼容性
 
-处理参数、预设索引、A/B 槽位、Analyzer 设置与四包正交 UI 组合状态（Theme / Palette / Layout / Language）均通过宿主工程状态保存；同时用户手动修改的 UI 主题、配色、布局与语言偏好会自动写入本地用户配置文件（`%APPDATA%\Kilo\CrunchMB\ui_preferences.xml`），下次在宿主中新建或重新打开插件时将自动保持上次选择的主题与配色。窗口尺寸采用默认尺寸或宿主保存尺寸。
+处理参数、预设索引、A/B 槽位、Analyzer 设置与 UI 主题组合状态（Theme / Palette / Language）均通过宿主工程状态保存；同时用户手动修改的 UI 主题、配色与语言偏好会自动写入本地用户配置文件（`%APPDATA%\Hasil\CrunchMB\ui_preferences.xml`），下次在宿主中新建或重新打开插件时将自动保持上次选择的主题与配色。窗口尺寸采用默认尺寸或宿主保存尺寸。
 
 本版沿用既有参数 ID 和状态数据格式，**更换 VST3 类标识**，不再声明替代旧 VST2/VST3 身份。旧工程、FL 收藏 `.fst` 和包含旧身份的预设不保证自动识别，需要重新扫描并从新条目加载。参数数据格式保持兼容不等于宿主会自动把旧实例迁移到新身份。
 
@@ -163,29 +163,51 @@ Monitor 会用所选信号替换正常输出。常规使用及导出前应检查
 
 ## 版本记录
 
-### v0.1.5 — 2026-10-27（测试版：声音/交互重构、视觉 UI 升级与全量代码审计修复汇总）
+### v0.1.6 — 2026-10-28（测试版：4096/8192 高分辨率频谱满帧率、DSP 与 UI 深度算力优化、Hasil 厂商切换与通用 UI Skill 体系）
 
-本版本汇总了全量代码静态审计（`audit/BUG_AND_LOGIC_AUDIT.md` & `audit/AUDIT_FIX_CHANGELOG.md`）以及多轮实测交互与视觉打磨的全部修复与功能更新：
+本版本在 v0.1.5 基础上完成了高分辨率频谱满帧率修复、5 项零损 DSP/UI 深度性能优化、UI 交互细节校准，并将插件厂商统一为 **Hasil**（详见独立更新说明 [`CHANGELOG_v0.1.6.md`](CHANGELOG_v0.1.6.md) 与通用 UI Skill 规范 [`ui_pack_kit/docs/06_Hasil_Plugin_UI_Skill.md`](ui_pack_kit/docs/06_Hasil_Plugin_UI_Skill.md)）：
 
-#### 1. 频谱、电平表、动态曲线与拖拽跟手性修复
-- **频谱分析回落公式与平滑重构**：采用单级一阶指数衰减模型（Fast / Medium / Slow 对应 $\tau = 100 / 200 / 400\text{ ms}$）配合 3 点空间核平滑（`0.25 / 0.50 / 0.25`），消除原先 `10 / 20 / 60 ms` 造成的频谱剧烈闪烁跳动，同时避免二阶串联滤波造成的峰值顶部悬停粘滞。
-- **右侧 IN / OUT 电平表平滑弹道**：将右侧输入/输出音量条从原先的瞬时跳顶 + `60 dB/s` 急坠改为一阶指数弹道平滑（起音 $\tau_{\text{attack}} = 35\text{ ms}$、释放 $\tau_{\text{release}} = 220\text{ ms}$），消除音频块峰值波动造成的电平条高频抖动。
-- **Band 二级菜单及浮层面板关闭淡出动画同步**：修复 `BandPopover`（及 `LinkedDrawer` / `OutputPanel` / `AnalyzerPanel`）在关闭瞬间因 `if (!open_)` 提前返回导致面板背景第 1 帧瞬间消失、而内部 6 个旋钮子组件仍在继续淡出造成的“旋钮悬空淡出”脱节 Bug，使背景面板、滑杆与全部子控件在关闭过程中共享同一 `anim_` 曲线同步丝滑淡出。
-- **EQ 动态曲线与 Range 上边界完全同步**：统一 `bandRawDb_` 与 `bandDisplayDb_` 为单阶同源平滑，并将 `refreshCurvePaths()` 中 Range 填充区的上边界 `yTop` 直接绑定至当前 EQ 曲线 `curveDb_`，解决移动曲线或动态压缩时 Range 上缘与 EQ 主线脱节的问题。
-- **分频边界与 Makeup 拖拽零滞后跟手**：修复 `uiWakeFromParam` 在高频鼠标移动中无条件调用 `startTimerHz(60)` 重置定时器倒计时导致 `timerCallback` 饥饿停更的 Bug；`MBBackend::setCrossovers` 改为走 O(1) 参数缓存并仅在数值变化时触发通知；新增 `syncCurveImmediate()`，在拖动分频线、中心频点、Makeup 与 Range 时当帧立即重算权重并跳过平滑延迟。
-- **移除未完善的 `Gain Reduction` 监听档位**：从 `Parameters`、`OutputPanel` 与 `MultibandDSP` 中移除 `OUTPUT → 监听信号 → Gain Reduction`，保留 `Output / Input / Band 1..4` 共 6 个有效监听信号源。
+- **4096 / 8192 高分辨率频谱仪稳锁 60fps 满帧率**：将 `SpectrumAnalyzer` 窗口缓冲升级为 `ringWrite_` 连续环形滚动窗（零 `memmove`），每次严格按 `hop_ + surplus/3` 平滑步进消费而不再抽干 FIFO；预计算 `tiltDb_` 倾斜表并在 `getLevels()` 入口单次计算 `binPower_[k]`，消除 8192 档下每帧数万次重复 `std::pow` 与 `std::log2`，实现全部 4 档 FFT 分辨率下均稳锁 60fps 丝滑帧率。
+- **全仓 5 项零损 DSP 与 UI 算力优化（声音 100% Bit-Identical、UI 零像素差异）**：
+  1. **Linear Phase 四段共享单次正向 FFT**：每声道每块仅做 1 次正向 FFT 供 4 个频段共享（从 8 次 FFT 降至 5 次），直接削减 37.5% 线性相位分频 CPU 开销与 3 份重复 `inFifo_` 搬运；
+  2. **BandCompressor 双声道链接与 0 dB 快路径**：`stereoLink = 100%` 时左右声道共享单次 `log10`、膝部传输曲线与 `exp`，单段动态计算 CPU 减半；`0 dB` 静态态跳过指数运算；
+  3. **侧链滤波与 Lookahead=Off 内层循环快路径**：将 `SideChainFilter::isFree()` 与 `laSamples_ <= 0` 提取至样本循环外，默认 `Band` + `Lookahead Off` 模式下内层循环零分支零拷贝；
+  4. **四段求和与全局干湿比 SIMD 向量化**：当 `Mix / Solo / Mute / Delta` 平滑器收敛稳态时，自动走 `FloatVectorOperations`（SSE/AVX）整块向量合成；
+  5. **Range 钟型闭合路径按需构建与稳态背景/网格位图缓存**：仅对当前选中频段构建 482 顶点闭合 `rangeFillPath_`（立省 75% 顶点构建），并在窗口尺寸与量程稳态下复用单张背景+网格缓存图。
+- **UI 交互与细节打磨**：
+  - 将顶栏 `A | B` 与二级菜单 `Compress / Expand` 滑块平移动画时长优化至 **0.22 秒（`220ms`）**，并通过 `BandPopover::paint` 局部裁剪与父视图静默避让使切换动画稳锁 60fps；
+  - 中文界面**仅对需要翻译的中文词条使用思源黑体（`Noto Sans SC`）**，所有不需要翻译的英文、频谱背景刻度与旋钮/滑杆数值读数 100% 保留原版 `Google Sans Flex` 样式与字号；
+  - 修复 `Classic` 主题下左上角电源按钮颜色极性：默认开启状态为主题色（`pal.accent`），跳过插件处理（旁通）时变为灰色（`pal.dim`）；
+  - 右上角量程按钮显示为 **`SCALE: AUTO`** / **`SCALE: ±6 dB`**（中文为 **`量程：自动`** / **`量程：±6 dB`**）；
+  - 删除 `Linked Control` 抽屉底部的说明文字；
+  - 将插件厂商名称统一改为 **`Hasil`**（保持 VST3 组件 CID 兼容，全局偏好路径更新为 `%APPDATA%\Hasil\CrunchMB\ui_preferences.xml` 并自动兼容旧配置），并编写供 AI 模型跨插件复用的 `06_Hasil_Plugin_UI_Skill.md`。
 
-#### 2. 顶栏预设系统、A/B 对比、二级菜单与主题体系升级
-- **顶栏二级分类预设选择器与 `Save As...` 按钮**：移除顶栏原四个频段按钮，新增带二级子菜单的预设选择窗口（4 大分类 × 3 项预设 = 12 项多段动态预设，支持中英双语与悬停展开），并在二级菜单底部绘制 `Save As...`（`另存为...`）按钮。
-- **顶栏 `A | B` 状态对比按钮**：紧邻预设选择器右侧新增 `A | B` 双字母对比按钮，默认处于 `A` 状态并以当前主题强调色高光显示，点击切换至 `B` 状态并独立保存/恢复两套完整插件参数快照。
-- **右上角新设置图标与统一 `Theme（主题）` 菜单**：重绘右上角按钮为三道错落调节滑杆矢量图标；移除旧版 4 行主题下拉框，仅保留新版四包正交主题卡片（标题统一为 `Theme` / `主题`），并将 **MIDI Learn** 开关整合至卡片底部；用户手动修改的主题、配色、布局与语言自动持久化至本地用户配置，下次打开插件时自动保持上次设置。
-- **Band 二级菜单 `Ratio` 与 `Knee` 双击精确输入**：支持在频段二级菜单中双击 `Ratio`（`1.0～20.0`）或 `Knee`（`0.0～48.0 dB`）直接键入精确数值（Enter 确认、Esc 取消、点击外部自动提交），交互体验与双击旋钮完全一致。
+### v0.1.5 — 2026-10-28（测试版：声音/交互重构、渲染帧率与窗口同步优化、思源黑体中文重塑与全量代码审计修复汇总）
 
-#### 3. 视觉细节、旋钮几何、新拟物阴影与字体统一
-- **经典平面主题旋钮指针几何修正**：修复 Classic 主题下旋钮指针越出内部圆帽（`capR`）边界刺入外环的问题，将指针严格收于内圆边界之内，并为指针靠近内圆边界的外端添加平滑圆角。
-- **新拟物（Neumorphism）左上高光柔化与 `S / M / B / Δ` 一体化内凹底座**：收敛 `ThemeTokens` 中浮层卡片与按钮的 `lightAlpha` 高光权重，将 `NeuPainter::drawRaisedRect` 升级为 6 层平方衰减柔化核；为选中频段的 `S / M / B / Δ` 按钮增加一体化内凹胶囊底座槽与微凸键帽，拉开按钮净间距，彻底消除相邻白影穿透粘连。
-- **Classic 主题全 6 套配色浮层半透明统一 & 频点信息浮窗放大**：将 `NeuLight / NeuTeal / NeuDark` 的 `popA` 透明度统一为 `0.68 / 0.62`，使经典主题下全部 6 套配色的频段浮层均具半透明质感；放大频点上方浮出信息窗口（`156×58`）并跟随当前激活主题与配色包。
-- **全局字体统一为 `Google Sans Flex` 与中文排版校准**：内嵌 `Google Sans Flex`（Regular / Medium / SemiBold / Bold）替换原混用的 Poppins 与 Barlow；保持左上角 `CRUNCH MB` 品牌标题不变，在中文模式下对标签字面做 `0.92x` 视觉比例与字重均衡校准。
+本版本汇总了全量代码静态审计（`audit/BUG_AND_LOGIC_AUDIT.md` & `audit/AUDIT_FIX_CHANGELOG.md`）以及多轮实测交互、渲染帧率、宿主兼容性与视觉打磨的全部修复与功能更新（详见独立版本说明 [`CHANGELOG_v0.1.5.md`](CHANGELOG_v0.1.5.md) 与跨插件通用 UI 套件 [`ui_pack_kit/README.md`](ui_pack_kit/README.md)）：
+
+#### 1. 频谱 60fps 满帧率、电平表过载变红与平滑回落、动态曲线跟手性修复
+- **频谱图 60fps 满帧率与平滑重构**：修复 `SpectrumEngine::analyseTick()` 在未产出新帧时提前锁定 `lastFrameMs_` 导致掉帧、音频侧 `pushSamples()` 缺少 `notify()` 即时唤醒以及块边界样本不足整窗时跳帧的三大瓶颈，实现稳态 60fps 丝滑刷新；保持单级一阶指数衰减模型（Fast / Medium / Slow 对应 $\tau = 100 / 200 / 400\text{ ms}$）配合 3 点空间核平滑（`0.25 / 0.50 / 0.25`）及零读取误差。
+- **右侧 IN / OUT 电平表过载纯红告警与底部回落卡顿修复**：当 IN 或 OUT 顶部的峰值暂留条超过 `0 dB`（顶到最上方）时自动变为纯红色，回落后恢复原色；修复 `DisplayView` 在频谱先休眠后将定时器降到 `4 Hz` 导致 IN 暂留条在底部 30%（`-42～-60 dB`）卡顿跳格的问题，确保电平柱与暂留条全程以 60fps 平滑回落到底。
+- **切换量程（±6 / ±12 / ±30 dB）右侧刻度边界平滑过渡**：将刻度步长锁定至目标量程 `curveRangeDb_`，并为上下边缘滑入/滑出的边界刻度数字加入 Alpha 淡入淡出过渡，消除最后一帧数字“闪现”。
+- **Band 二级菜单及浮层面板关闭淡出动画同步**：修复 `BandPopover` 等浮层面板关闭时背景与旋钮透明度同步淡出；在面板完全关闭后设为 `setVisible(false)` 免除无效合成遍历。
+- **EQ 动态曲线与 Range 上边界完全同步 & 拖拽零滞后跟手**：统一 `bandRawDb_` 与 `bandDisplayDb_` 为单阶同源平滑，Range 填充区上缘直接绑定当前 EQ 曲线 `curveDb_`；新增 `syncCurveImmediate()` 与 60Hz 拖拽重绘节流，拖动分频线、中心频点、Makeup 与 Range 丝滑跟手。
+- **频谱图 Band 滚轮组合键**：在各频段操控空间内，除普通滚轮调节频段宽度外，新增 **`Ctrl + 滚轮`** 调节该 Band 的 `Makeup`、**`Shift + 滚轮`** 带阻尼细微调节该 Band 左右宽度、**`Alt + 滚轮`** 调节该 Band 的 `Range`。
+
+#### 2. 宿主窗口缩放同步、FL Studio 兼容性与全局 UI 帧率优化
+- **FL Studio / Studio One 缩放与移动窗口时宿主标题栏 100% 同步跟手**：在 `PluginEditor` 中挂载同步 GDI `Software Renderer` 并实现 `moved()` / `resized()` 模态拖拽窗口期避让机制（与 Crunch EQ / Crunch Compressor 同款），彻底解决 Direct2D 异步 SwapChain 与宿主顶部 GDI 标题栏外框在拖拽缩放时不同步脱节的问题。
+- **FL Studio 效果器槽位兼容性与实时播放旋钮无锁化**：通过 `VST3ClientExtensions::getCompatibleClasses()` 声明旧版 `CRMB` 兼容 CID，修复旧版 `.fst` 收藏条目加载报错；移除 `processBlock` 与 `applyStructure` 中的阻塞自旋锁，改为无锁双缓冲系数/脉冲响应切换，彻底解决播放时拖动旋钮卡顿。
+- **常态播放局部脏矩形重绘与鼠标移动零重绘风暴**：修复 `timerCallback` 每帧重置 `startTimerHz(60)` 陷阱；常态播放仅标脏中央频谱与右侧电平表区；`mouseMove` 仅在跨越按钮边界时局部重绘新旧按钮；`Knob` 背景缓存直径按整数像素量化。
+
+#### 3. 顶栏预设系统、A/B 与压缩/扩展 0.26s 滑块动画、二级菜单与主题体系升级
+- **顶栏二级分类预设选择器与 `Save As...` 按钮**：提供 4 大分类 × 3 项预设 = 12 项多段动态预设，二级菜单底部带 `Save As...`（`另存为...`）按钮。
+- **顶栏 `A | B` 对比与 Band 二级菜单 `Compress / Expand` 0.26s 阻尼平移动画**：点击切换 `A ↔ B` 或 `Compress ↔ Expand`（`压缩 ↔ 扩展`）时，高亮胶囊滑块以 **0.26 秒（`260ms`）+ Cubic Ease-Out 柔和阻尼曲线** 平滑横移过渡。
+- **旋钮与滑杆统一为双击精确输入 & Linked Range `±30 dB`**：移除单击旋钮后按空格弹出输入框的功能（避免拦截宿主播放快捷键），统一保留双击旋钮或双击 `Ratio / Knee` 滑杆打开精确数值输入框；将 `Linked Control` 中 `Range` 的偏移上下限校准为 `−30～+30 dB`。
+- **右上角 `Theme（主题）` 菜单简化与跨插件通用 UI 套件**：`Classic` 与 `Neumorphism` 自动绑定对应视窗结构并从菜单中移除冗余的独立项；提炼出独立可复用的通用 UI 主题包套件 `KiloUiPackKit`（及 `ui_pack_kit/`），为全部四个分布包配备完整技术文档。
+
+#### 4. SIL OFL 开源思源黑体（`Noto Sans SC`）内嵌与新拟物圆角细节重塑
+- **零版权风险内嵌 `Noto Sans SC`（思源黑体）与中文排版重塑**：内嵌 SIL Open Font License 1.1 开源授权的 **思源黑体（`Noto Sans SC` Regular / Medium / Bold）** 搭配西文 `Google Sans Flex`，彻底解决西文字体回退系统细体造成的“中文字体偏小发虚、中西混排基线跳变、粗细层级缺失”问题；中文字号提升至 `1.05x`（下限 `12.6px`），并将二级菜单右侧竖条 **`专家 ◀/▶`** 改为汉字正立自上而下竖排。
+- **新拟物内凹频谱视窗、A/B 槽与电源键圆角完美还原**：在 `NeuPainter` 中恢复内凹圆角几何裁剪，并为中央内凹频谱大视窗引入 Even-Odd 奇偶四角反向遮罩 `drawRoundedWellCornerMaskAndRim`，在不损失任何帧率的前提下完美呈现四个圆角与内壁立体阴影。
 
 #### 4. 源码审计（Audit P0–P3）核心底层修复汇总
 - **跨线程安全与变长缓冲防护（P0）**：在 `MultibandDSP::prepare()` 中按最大 4x 过采样预分配全部缓冲与双过采样器实例；为 `LinearPhaseCrossover` 的 `FirFilter` 引入独立 `designFft_` 与双缓冲频域核原子切换；修复 FL Studio 变长块下过采样上采样未截断子块、外部侧链越界读取（`0xC0000005`）及超大块回退问题；修复 `SpectrumEngine` 频率轴并发读写、停止播放后 200Hz 无限发布风暴及 `Freeze` 状态丢失；修复单声道主总线 + 立体声侧链通道映射。

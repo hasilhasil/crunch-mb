@@ -170,6 +170,49 @@ public:
 
     int  getLatencySamples() const noexcept { return latency_; }
     bool ready() const noexcept             { return irLength_ > 0 && fft_ != nullptr; }
+    int  getBlockSize() const noexcept      { return blockSize_; }
+
+    /**
+     * 共享正向 FFT 快路径（Opt 1）：
+     *   由 LinearPhaseCrossover 对同一声道输入块仅执行 1 次正向 FFT 得到 inSpectrum，
+     *   然后各频段 FirFilter 直接在频域与自身 irSpec 相乘并执行 1 次逆向 IFFT + overlap-add，
+     *   省掉每声道每块 3 次冗余正向 FFT 与 3 份重复 inFifo_ 读写，输出与独立调用 process 逐样本 100% 一致！
+     */
+    void processSharedSpectrumBlock (int channel, const std::complex<float>* inSpectrum) noexcept
+    {
+        auto& outFifo = outFifo_[(size_t) channel];
+        auto& ov      = overlap_[(size_t) channel];
+        const auto& irSpec = irSpectrumSlots_[(size_t) activeIrSlot_.load (std::memory_order_acquire)];
+
+        for (int i = 0; i < fftSize_; ++i)
+            fftOut_[(size_t) i] = inSpectrum[i] * irSpec[(size_t) i];
+
+        fft_->perform (fftOut_.data(), fftIn_.data(), true);
+
+        for (int i = 0; i < blockSize_; ++i)
+            outTmp_[(size_t) i] = fftIn_[(size_t) i].real() + ov[(size_t) i];
+        outFifo.push (outTmp_.data(), (size_t) blockSize_);
+
+        for (int i = 0; i < blockSize_; ++i)
+            ov[(size_t) i] = (i < irLength_ - 1) ? fftIn_[(size_t) (blockSize_ + i)].real() : 0.0f;
+    }
+
+    void popOutputSamples (int channel, float* dst, int chunk) noexcept
+    {
+        auto& outFifo = outFifo_[(size_t) channel];
+        const int have = (int) outFifo.size();
+        if (have >= chunk)
+        {
+            outFifo.popTo (dst, (size_t) chunk);
+        }
+        else
+        {
+            outFifo.popTo (dst, (size_t) have);
+            for (int i = have; i < chunk; ++i)
+                dst[i] = 0.0f;
+            outFifo.clear();
+        }
+    }
 
 private:
     void processOneChannel (int channel, const float* input, float* output, int numSamples) noexcept
@@ -273,6 +316,15 @@ public:
     void prepare (double sampleRate, int maxBlockSize, int numChannels, Param::LinearQuality quality);
     void reset();
 
+    void setSampleRate (double sampleRate) noexcept
+    {
+        if (std::abs (sampleRate - sampleRate_) < 1.0e-3)
+            return;
+        sampleRate_ = sampleRate;
+        for (int qi = 0; qi < 3; ++qi)
+            designValid_[qi] = false;
+    }
+
     // 非实时（含 FFT 核设计）：安装 4 段 FIR 核
     void setParameters (float xover1, float x1xover2, float xover3, int slopeDb);
 
@@ -281,8 +333,22 @@ public:
                   float* const* bandHM, float* const* bandH,
                   int numChannels, int numSamples) noexcept;
 
-    int getLatencySamples() const noexcept { return filters_[0].getLatencySamples(); }
-    bool ready() const noexcept            { return filters_[0].ready(); }
+    void setQuality (Param::LinearQuality q) noexcept
+    {
+        quality_ = q;
+        activeQuality_.store (juce::jlimit (0, 2, (int) q), std::memory_order_release);
+    }
+
+    int getLatencySamples() const noexcept
+    {
+        const int qi = juce::jlimit (0, 2, activeQuality_.load (std::memory_order_acquire));
+        return filtersByQuality_[qi][0].getLatencySamples();
+    }
+    bool ready() const noexcept
+    {
+        const int qi = juce::jlimit (0, 2, activeQuality_.load (std::memory_order_acquire));
+        return filtersByQuality_[qi][0].ready();
+    }
 
     // 核设计（纯函数，测试直用）——Σk = δ_D 精确
     static void designBandKernels (double sampleRate,
@@ -293,13 +359,28 @@ public:
                                    int& outLength, int& outDelay);
 
 private:
-    FirFilter filters_[4];   // 0=L 1=LM 2=HM 3=H（各含立体声）
+    struct SharedForwardState
+    {
+        int fftSize   = 4096;
+        int blockSize = 2048;
+        std::unique_ptr<juce::dsp::FFT> forwardFft;
+        std::vector<Ring<float>> inFifo;
+        std::vector<std::complex<float>> fftTimeBuf;
+        std::vector<std::complex<float>> fftFreqBuf;
+    };
+
+    std::array<FirFilter, 4> filtersByQuality_[3]; // [quality: Low/Medium/High][band: 0..3]
+    SharedForwardState sharedForward_[3];          // 每档质量共用 1 套输入 FIFO 与正向 FFT（砍掉 3/4 正向 FFT 开销）
     double sampleRate_ = 48000.0;
-    int    numCh_ = 2;
+    int    maxBlock_   = 512;
+    int    numCh_      = 2;
+    std::atomic<int> activeQuality_ { (int) Param::LinearQuality::Medium };
     Param::LinearQuality quality_ = Param::LinearQuality::Medium;
 
-    // 设计变更检测：参数不变则跳过 FFT 重设计（自动化/异步更新防抖）
-    float lastX1_ = 0.0f, lastX2_ = 0.0f, lastX3_ = 0.0f;
-    int   lastSlope_ = 0;
-    bool  designValid_ = false;
+    // 设计变更检测：每个质量档各自记录上次设计参数（参数不变则跳过 FFT 重设计）
+    float lastX1_[3]    = { 0.0f, 0.0f, 0.0f };
+    float lastX2_[3]    = { 0.0f, 0.0f, 0.0f };
+    float lastX3_[3]    = { 0.0f, 0.0f, 0.0f };
+    int   lastSlope_[3] = { 0, 0, 0 };
+    bool  designValid_[3] = { false, false, false };
 };

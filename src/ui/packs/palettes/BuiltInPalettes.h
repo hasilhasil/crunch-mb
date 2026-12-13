@@ -47,7 +47,7 @@ namespace UiPack
                 p.inFill      = hex (0xff6a7076);
                 p.outLevel    = hex (0xffe8eaed);
                 p.accent      = hex (0xffe05b5b);
-                p.accent2     = hex (0xffff6b6b);
+                p.accent2     = hex (0xffff0000);
                 p.accent3     = hex (0xff4ecdc4);
                 p.accent4     = hex (0xffffc86b);
                 p.onAccent    = hex (0xffffffff);
@@ -78,7 +78,7 @@ namespace UiPack
                 p.inFill      = hex (0xffb5aa98);
                 p.outLevel    = hex (0xff703c2b);
                 p.accent      = hex (0xffe07856);
-                p.accent2     = hex (0xffff6b6b);
+                p.accent2     = hex (0xffff0000);
                 p.accent3     = hex (0xff4ecdc4);
                 p.accent4     = hex (0xffffc86b);
                 p.onAccent    = hex (0xffffffff);
@@ -113,7 +113,7 @@ namespace UiPack
                 p.inFill      = hex (0xff8b95a5);
                 p.outLevel    = hex (0xff4ecdc4);
                 p.accent      = hex (0xff6d5dfc);
-                p.accent2     = hex (0xffff6b6b);
+                p.accent2     = hex (0xffff0000);
                 p.accent3     = hex (0xff4ecdc4);
                 p.accent4     = hex (0xffffb84d);
                 p.onAccent    = hex (0xffffffff);
@@ -145,7 +145,7 @@ namespace UiPack
                 p.inFill      = hex (0xff8b95a5);
                 p.outLevel    = hex (0xff6d5dfc);
                 p.accent      = hex (0xff14b8a6);
-                p.accent2     = hex (0xffff6b6b);
+                p.accent2     = hex (0xffff0000);
                 p.accent3     = hex (0xff4ecdc4);
                 p.accent4     = hex (0xffffb84d);
                 p.onAccent    = hex (0xffffffff);
@@ -177,7 +177,7 @@ namespace UiPack
                 p.inFill      = hex (0xff64748b);
                 p.outLevel    = hex (0xff4ecdc4);
                 p.accent      = hex (0xff7c6dff);
-                p.accent2     = hex (0xffff6b6b);
+                p.accent2     = hex (0xffff0000);
                 p.accent3     = hex (0xff4ecdc4);
                 p.accent4     = hex (0xffffc86b);
                 p.onAccent    = hex (0xffffffff);
@@ -209,7 +209,7 @@ namespace UiPack
                 p.inFill      = hex (0xff6a7076);
                 p.outLevel    = hex (0xffe8eaed);
                 p.accent      = hex (0xff2f9dff);
-                p.accent2     = hex (0xffff6b6b);
+                p.accent2     = hex (0xffff0000);
                 p.accent3     = hex (0xff4ecdc4);
                 p.accent4     = hex (0xffffc86b);
                 p.onAccent    = hex (0xffffffff);

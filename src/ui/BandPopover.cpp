@@ -52,12 +52,11 @@ void BandPopover::buildParamCache()
 void BandPopover::setTheme (MBTheme::Theme t)
 {
     pal_ = MBTheme::palette (t);
+    invalidateBackdropCache();
     scLow_.setPalette(pal_);scHigh_.setPalette(pal_);
     for (auto& kb : knobs_)
         if (kb != nullptr) kb->setPalette (pal_);
-    if (expertLayer_ != nullptr)
-        expertLayer_->repaint();
-    repaint();
+    repaintPanel();
 }
 
 void BandPopover::applyUiSnapshot (const UiPack::UiSnapshot& snap)
@@ -66,6 +65,7 @@ void BandPopover::applyUiSnapshot (const UiPack::UiSnapshot& snap)
     themeTokens_  = snap.theme;
     layoutTokens_ = snap.layout;
     locale_       = snap.locale;
+    invalidateBackdropCache();
     scLow_.setPalette (pal_);
     scHigh_.setPalette (pal_);
     scLow_.setThemeTokens (themeTokens_);
@@ -85,9 +85,7 @@ void BandPopover::applyUiSnapshot (const UiPack::UiSnapshot& snap)
             kb->setLabel (tr (kKeys[k]));
         }
     }
-    if (expertLayer_ != nullptr)
-        expertLayer_->repaint();
-    repaint();
+    repaintPanel();
 }
 
 void BandPopover::setHostBounds (juce::Rectangle<int> hostBounds)
@@ -95,10 +93,11 @@ void BandPopover::setHostBounds (juce::Rectangle<int> hostBounds)
     if (hostBounds_ == hostBounds)
         return;
     hostBounds_ = hostBounds;
+    invalidateBackdropCache();
     if (expertLayer_ != nullptr)
         expertLayer_->setBounds (getLocalBounds());
     layoutKnobs (true);
-    repaint();
+    repaintPanel();
 }
 
 void BandPopover::setBand (int band)
@@ -110,20 +109,22 @@ void BandPopover::setBand (int band)
     band_ = juce::jlimit (0, 3, band);
     syncFromParams();
     layoutKnobs (true);
-    repaint();
+    repaintPanel();
 }
 
 void BandPopover::setBandEdges (float leftX, float rightX)
 {
+    if (std::abs (bandLeftX_ - leftX) < 0.5f && std::abs (bandRightX_ - rightX) < 0.5f)
+        return;
+    const auto oldRect = popoverRect();
     bandLeftX_ = leftX;
     bandRightX_ = rightX;
     layoutKnobs (true);
-    repaint();
+    const float pad = 42.0f * EditorLayout (hostBounds_).scale;
+    repaint (oldRect.getUnion (popoverRect()).expanded (pad).toNearestInt());
 }
 
 // R36（B6）：该段的真实频率范围（Hz）。由 DisplayView 在分频点变化时推送。
-// 顶部 "LOW 20 - 200" 一类文本必须在拖动分频点时实时更新——
-// 原先这里塞的是像素坐标（还只在打开面板时算一次），数字既不真实也不刷新。
 void BandPopover::setBandFreqRange (float hzLow, float hzHigh)
 {
     if (std::abs (hzLow - bandHzLow_) < 1.0e-3f && std::abs (hzHigh - bandHzHigh_) < 1.0e-3f
@@ -132,7 +133,16 @@ void BandPopover::setBandFreqRange (float hzLow, float hzHigh)
     bandHzLow_  = hzLow;
     bandHzHigh_ = hzHigh;
     freqText_   = fmtHzShort (hzLow) + " - " + fmtHzShort (hzHigh);
-    repaint();
+    repaintPanel();
+}
+
+void BandPopover::repaintPanel()
+{
+    const float pad = 42.0f * EditorLayout (hostBounds_).scale;
+    const auto dirty = popoverRect().expanded (pad).toNearestInt();
+    if (expertLayer_ != nullptr && expertOpen_)
+        expertLayer_->repaint (dirty);
+    repaint (dirty);
 }
 
 // ---------------- 几何 ----------------
@@ -207,10 +217,16 @@ bool BandPopover::hitTestDynamicsSeg (juce::Point<float> p) const
 
 bool BandPopover::clickDynamicsSeg(bool expand)
 {
+    if (dynamicsExpand_ == expand)
+        return false;
     dynamicsExpand_ = expand;
     const int b = (band_ >= 0) ? band_ : 0;
     setParamNorm ("band" + juce::String (b) + "Dynamics", dynamicsExpand_ ? 1.0f : 0.0f);
-    repaint();
+    dynamicsTween_.start (juce::Time::getMillisecondCounter(),
+                          dynamicsExpand_ ? 1.0f : 0.0f,
+                          Anim::kSegSlideMs,
+                          dynamicsSlidePos_);
+    repaint (dynamicsSegRect().expanded (6.0f).toNearestInt());
     return true;
 }
 
@@ -234,7 +250,7 @@ void BandPopover::selectExpertOption(ExpertRow row,int option)
     if(row==ExpertRow::Detector)applySlider(3,juce::jlimit(0,1,option));
     else if(row==ExpertRow::Lookahead){const int index=juce::jlimit(0,2,option);setParamPhysical("lookahead",(float)index);sliders_[4]=index*.5f;}
     else if(row==ExpertRow::Filtering)setParamPhysical(prefix+"SCFilter",(float)juce::jlimit(0,1,option));
-    if(expertLayer_)expertLayer_->repaint();repaint();
+    repaintPanel();
 }
 bool BandPopover::selectExpertAt(juce::Point<float> p)
 {
@@ -272,6 +288,7 @@ void BandPopover::setOpen (bool open)
     open_ = open;
     if (open)
     {
+        setVisible (true);
         if (band_ < 0) band_ = 0;
         ensureKnobs();
         syncFromParams();
@@ -280,9 +297,7 @@ void BandPopover::setOpen (bool open)
                   Anim::kPopoverMs, anim_);
     animTarget_ = open ? 1.0f : 0.0f;
     layoutKnobs (false);
-    if (expertLayer_ != nullptr)
-        expertLayer_->repaint();
-    repaint();
+    repaintPanel();
 }
 
 bool BandPopover::advance (double nowMs)
@@ -294,24 +309,44 @@ bool BandPopover::advance (double nowMs)
         anim_ = animTarget_;
         tween_.snapTo (animTarget_);
     }
-    layoutKnobs (false);
-    if (! open_ && anim_ <= Anim::kSnapEps)
-        for (auto& kb : knobs_)
-            if (kb != nullptr) kb->setVisible (false);
+
+    const float prevDynPos = dynamicsSlidePos_;
+    dynamicsSlidePos_ = dynamicsTween_.value (nowMs);
+    const float dynTarget = dynamicsExpand_ ? 1.0f : 0.0f;
+    if (std::abs (dynamicsSlidePos_ - dynTarget) < Anim::kSnapEps)
+    {
+        dynamicsSlidePos_ = dynTarget;
+        dynamicsTween_.snapTo (dynTarget);
+    }
+
     if (std::abs (anim_ - prevAnim) > 1.0e-5f)
     {
-        if (expertLayer_ != nullptr)
-            expertLayer_->repaint();
-        repaint();
+        layoutKnobs (false);
+        repaintPanel();
     }
-    return ! tween_.done (nowMs);
+    else if (std::abs (dynamicsSlidePos_ - prevDynPos) > 1.0e-4f)
+    {
+        repaint (dynamicsSegRect().expanded (6.0f).toNearestInt());
+    }
+
+    if (! open_ && anim_ <= Anim::kSnapEps)
+    {
+        for (auto& kb : knobs_)
+            if (kb != nullptr) kb->setVisible (false);
+        if (isVisible())
+            setVisible (false);
+    }
+    return (! tween_.done (nowMs)) || (! dynamicsTween_.done (nowMs));
 }
 
 void BandPopover::snapToCurrent()
 {
     anim_ = animTarget_ = open_ ? 1.0f : 0.0f;
     tween_.snapTo (anim_);
+    setVisible (open_);
     if (open_) { ensureKnobs(); syncFromParams(); }
+    dynamicsSlidePos_ = dynamicsExpand_ ? 1.0f : 0.0f;
+    dynamicsTween_.snapTo (dynamicsSlidePos_);
     layoutKnobs (true);
 }
 
@@ -442,11 +477,14 @@ void BandPopover::layoutKnobs (bool force)
 void BandPopover::applyPopoverKnob (int k, double v)
 {
     const int b = (band_ >= 0) ? band_ : 0;
+    const int kk = juce::jlimit (0, kPopKnobs - 1, k);
     static const juce::String ids[kPopKnobs] = {
         "Threshold", "Range", "Attack", "Release", "Makeup", "Mix"   // B5：Makeup = OUTPUT
     };
-    setParamPhysical ("band" + juce::String (b) + ids[juce::jlimit (0, kPopKnobs - 1, k)], (float) v);
-    syncFromParams();
+    const juce::String id = "band" + juce::String (b) + ids[kk];
+    setParamPhysical (id, (float) v);
+    values_[(size_t) kk]     = getParamPhysical (id);
+    normValues_[(size_t) kk] = juce::jlimit (0.0f, 1.0f, getParamNorm (id));
 }
 
 // ---------------- 滑杆 ----------------
@@ -635,9 +673,10 @@ bool BandPopover::stepSlider (int k, int notches, bool fine)
 
 void BandPopover::applySlider (int k, double v)
 {
-    sliders_[(size_t) juce::jlimit (0, 4, k)] = v;
+    const int kk = juce::jlimit (0, 4, k);
+    sliders_[(size_t) kk] = v;
     const int b = (band_ >= 0) ? band_ : 0;
-    switch (k)
+    switch (kk)
     {
         case 0:  setParamPhysical (Param::bandRatio (b), (float) v);  break;
         // 2026-10-14：Knee 连续 0–48 dB，直接写归一化值
@@ -646,7 +685,10 @@ void BandPopover::applySlider (int k, double v)
         case 3:  setParamNorm ("band" + juce::String (b) + "Detector", v > 0.5 ? 1.0 : 0.0); break;
         default: break;   // Lookahead 是全局参数（k=4 不在此写）
     }
-    syncFromParams();
+    if (kk <= 2)
+        repaint (popSliderRect (kk).expanded (8.0f).toNearestInt());
+    else
+        repaintPanel();
 }
 
 // ---------------- 参数同步 ----------------
@@ -677,7 +719,9 @@ void BandPopover::syncFromParams()
     // ⚠️ lookahead 是 Choice：存**归一化** 0/0.5/1（与 stepSlider 的三档一致）。
     //    实际值是索引 0..2，用 getParamPhysical 读后换算。
     sliders_[4] = juce::jlimit (0.0f, 1.0f, getParamPhysical ("lookahead") * 0.5f);
-    dynamicsExpand_ = sliders_[3] >= 0.0f && getParamNorm ("band" + juce::String (b) + "Dynamics") > 0.5f;
+    dynamicsExpand_   = sliders_[3] >= 0.0f && getParamNorm ("band" + juce::String (b) + "Dynamics") > 0.5f;
+    dynamicsSlidePos_ = dynamicsExpand_ ? 1.0f : 0.0f;
+    dynamicsTween_.snapTo (dynamicsSlidePos_);
 }
 
 // R35（N4）：按 parameterID 精确刷新。
@@ -725,7 +769,15 @@ bool BandPopover::syncParam (const juce::String& paramId)
     if (suffix == "Detector"){ sliders_[3] = getParamNorm (paramId);              return true; }
     if (suffix == "Dynamics")
     {
-        dynamicsExpand_ = getParamNorm (paramId) > 0.5f;
+        const bool wantExp = getParamNorm (paramId) > 0.5f;
+        if (wantExp != dynamicsExpand_)
+        {
+            dynamicsExpand_ = wantExp;
+            dynamicsTween_.start (juce::Time::getMillisecondCounter(),
+                                  dynamicsExpand_ ? 1.0f : 0.0f,
+                                  Anim::kSegSlideMs,
+                                  dynamicsSlidePos_);
+        }
         return true;
     }
     if(suffix=="SCLow"){scLow_.setValue(getParamPhysical(paramId));return true;}
@@ -749,7 +801,7 @@ void BandPopover::tickEditCursors (juce::uint32 nowMs)
         {
             sliderEditCursorOn_ = ! sliderEditCursorOn_;
             sliderLastBlinkMs_  = nowMs;
-            repaint();
+            repaint (popSliderRect (editingSlider_).expanded (6.0f).toNearestInt());
         }
     }
 }
@@ -799,50 +851,99 @@ void BandPopover::paint (juce::Graphics& g)
     const auto r = popoverRect();
     const float scale = EditorLayout (hostBounds_, layoutTokens_).scale;
 
-    if (themeTokens_.isNeumorphic)
+    // 缓存 Popover 面板底框（含多层投影 / 新拟物 6 层双阴影），避免旋钮局部重绘时反复光栅化大尺寸圆角阴影
+    const int padPx  = juce::roundToInt (36.0f * scale);
+    const int cacheW = juce::jmax (1, juce::roundToInt (r.getWidth())  + padPx * 2);
+    const int cacheH = juce::jmax (1, juce::roundToInt (r.getHeight()) + padPx * 2);
+    const bool isNeu = themeTokens_.isNeumorphic;
+    if (backdropCacheW_ != cacheW || backdropCacheH_ != cacheH
+        || backdropCacheExpert_ != expertOpen_ || backdropCacheNeu_ != isNeu
+        || backdropCacheBg_ != pal_.popA.getARGB() || backdropCacheAccent_ != pal_.accent.getARGB())
     {
-        // 新拟物浮层面板：8px/16px 双重阴影 + rounded-2xl + border-0
-        UiPack::NeuPainter::drawRaisedRect (g, r, themeTokens_.radiusLg * scale,
-                                            pal_, themeTokens_.shadowCard, scale, a, false);
-    }
-    else
-    {
-        const float corner = r.getWidth() * (12.0f / 472.0f);
-        struct Layer { float dy; float alpha; float expand; };
-        const Layer layers[3] = {
-            { 2.0f,  0.30f, 0.0f  },
-            { 6.0f,  0.20f, 3.0f  },
-            { 14.0f, 0.14f, 7.0f  },
-        };
-        for (const auto& L : layers)
+        if (backdropCache_.getWidth() < cacheW || backdropCache_.getHeight() < cacheH)
         {
-            const float k = r.getHeight() / 200.0f;
-            auto shadow = r.translated (0.0f, L.dy * k).expanded (L.expand * k);
-            g.setColour (pal_.halo.withMultipliedAlpha (L.alpha * 1.4f * a));
-            g.fillRoundedRectangle (shadow, corner + L.expand * k);
+            const int allocW = ((cacheW + 63) & ~63);
+            const int allocH = ((cacheH + 63) & ~63);
+            backdropCache_ = juce::Image (juce::Image::ARGB, allocW, allocH, true);
         }
+        else
+        {
+            backdropCache_.clear (juce::Rectangle<int> (0, 0, cacheW, cacheH));
+        }
+        juce::Graphics cg (backdropCache_);
+        cg.reduceClipRegion (juce::Rectangle<int> (0, 0, cacheW, cacheH));
+        const juce::Rectangle<float> localR ((float) padPx, (float) padPx, r.getWidth(), r.getHeight());
+        if (isNeu)
+        {
+            UiPack::NeuPainter::drawRaisedRect (cg, localR, themeTokens_.radiusLg * scale,
+                                                pal_, themeTokens_.shadowCard, scale, 1.0f, false);
+        }
+        else
+        {
+            const float corner = localR.getWidth() * (12.0f / 472.0f);
+            struct Layer { float dy; float alpha; float expand; };
+            const Layer layers[3] = {
+                { 2.0f,  0.30f, 0.0f  },
+                { 6.0f,  0.20f, 3.0f  },
+                { 14.0f, 0.14f, 7.0f  },
+            };
+            for (const auto& L : layers)
+            {
+                const float k = localR.getHeight() / 200.0f;
+                auto shadow = localR.translated (0.0f, L.dy * k).expanded (L.expand * k);
+                cg.setColour (pal_.halo.withMultipliedAlpha (L.alpha * 1.4f));
+                cg.fillRoundedRectangle (shadow, corner + L.expand * k);
+            }
 
-        g.setColour (pal_.popA.withMultipliedAlpha (a));
-        g.fillRoundedRectangle (r, corner);
-        g.setColour (pal_.accent.withAlpha (0.5f * a));
-        g.drawRoundedRectangle (r, corner, 1.0f);
+            cg.setColour (pal_.popA);
+            cg.fillRoundedRectangle (localR, corner);
+            cg.setColour (pal_.accent.withAlpha (0.5f));
+            cg.drawRoundedRectangle (localR, corner, 1.0f);
+        }
+        backdropCacheW_      = cacheW;
+        backdropCacheH_      = cacheH;
+        backdropCacheExpert_ = expertOpen_;
+        backdropCacheNeu_    = isNeu;
+        backdropCacheBg_     = pal_.popA.getARGB();
+        backdropCacheAccent_ = pal_.accent.getARGB();
     }
 
-    // ---- 顶栏：段名 + 频率范围 + ✕ ----
+    g.setOpacity (a);
+    g.drawImage (backdropCache_,
+                 juce::roundToInt (r.getX()) - padPx,
+                 juce::roundToInt (r.getY()) - padPx,
+                 cacheW, cacheH,
+                 0, 0, cacheW, cacheH);
+    g.setOpacity (1.0f);
+
+    const auto clipBounds = g.getClipBounds().toFloat();
+
+    // ---- 顶栏：段名（翻译文字用 MBTheme::font） + 频率范围（数字/单位保留 MBTheme::latinFont） + ✕ ----
+    if (clipBounds.getY() <= r.getY() + 40.0f * scale)
     {
         const float s = scale;
         const juce::Rectangle<float> bolt(r.getX(),r.getY(),8*s,0);
         static const char* kNameKeys[4] = { "band.low", "band.lowMid", "band.highMid", "band.high" };
+        const juce::String bandName = tr (kNameKeys[juce::jlimit (0, 3, band_)]);
+        const juce::String freqStr  = freqText_.isNotEmpty()
+                                        ? freqText_
+                                        : (fmtHzShort (bandHzLow_) + " - " + fmtHzShort (bandHzHigh_));
+        const auto nameFont = MBTheme::font (MBTheme::uiMedium(), 12.0f * s);
+        const auto freqFont = MBTheme::latinFont (MBTheme::uiMedium(), 12.0f * s);
+        const float nameW   = juce::GlyphArrangement::getStringWidth (nameFont, bandName);
+        const float startX  = bolt.getRight() + r.getWidth() * (8.0f / 472.0f);
+
         g.setColour (pal_.text.withMultipliedAlpha (a));
-        g.setFont (MBTheme::font (MBTheme::uiMedium(), 12.0f * s));
-        g.drawText (tr (kNameKeys[juce::jlimit (0, 3, band_)]) + "  "
-                    + (freqText_.isNotEmpty() ? freqText_
-                                              : fmtHzShort (bandHzLow_) + " - " + fmtHzShort (bandHzHigh_)),
-                    juce::Rectangle<float> (bolt.getRight() + r.getWidth() * (8.0f / 472.0f),
-                                            r.getY() + 7.0f * s,
-                                            r.getWidth() * (300.0f / 472.0f),
-                                            24.0f * s),
-                    juce::Justification::centredLeft);
+        g.setFont (nameFont);
+        g.drawText (bandName,
+                    juce::Rectangle<float> (startX, r.getY() + 7.0f * s, nameW + 4.0f * s, 24.0f * s),
+                    juce::Justification::centredLeft, false);
+
+        g.setFont (freqFont);
+        g.drawText (freqStr,
+                    juce::Rectangle<float> (startX + nameW + 8.0f * s, r.getY() + 7.0f * s,
+                                            r.getWidth() * (260.0f / 472.0f), 24.0f * s),
+                    juce::Justification::centredLeft, false);
 
         const auto closeBtn = closeRect();
         const float cs = closeBtn.getWidth();
@@ -864,63 +965,51 @@ void BandPopover::paint (juce::Graphics& g)
                     r.getWidth() - r.getWidth() * (20.0f / 472.0f), 1.0f);
     }
 
-    // ---- Phase C-6：Dynamics 分段按钮（Compress / Expand）----
+    // ---- Phase C-6：Dynamics 分段按钮（Compress / Expand，支持 0.22s 柔和阻尼平移动画）----
+    const auto seg = dynamicsSegRect();
+    if (clipBounds.intersects (seg.expanded (6.0f * scale)))
     {
-        const auto seg = dynamicsSegRect();
-        const float halfW = seg.getWidth() * 0.5f;
+        const float halfW   = seg.getWidth() * 0.5f;
+        const float slideT  = juce::jlimit (0.0f, 1.0f, dynamicsSlidePos_);
         const juce::String labels[2] = { tr ("pop.compress"), tr ("pop.expand") };
+
         if (themeTokens_.isNeumorphic)
         {
             UiPack::NeuPainter::drawInsetRect (g, seg, seg.getHeight() * 0.35f, pal_,
                                                themeTokens_.insetButton, scale, a, true);
-            for (int i = 0; i < 2; ++i)
-            {
-                const bool on = ((i == 1) == dynamicsExpand_);
-                auto cell = juce::Rectangle<float> (seg.getX() + halfW * (float) i, seg.getY(),
-                                                    halfW, seg.getHeight()).reduced (2.0f * scale);
-                if (on)
-                {
-                    UiPack::NeuPainter::drawRaisedRect (g, cell, cell.getHeight() * 0.32f,
-                                                        pal_, themeTokens_.shadowBadge, scale, a, true);
-                    g.setColour (pal_.onAccent.withAlpha (0.96f * a));
-                }
-                else
-                {
-                    g.setColour (pal_.dim.withMultipliedAlpha (a));
-                }
-                g.setFont (MBTheme::font (on ? MBTheme::uiMedium() : MBTheme::uiRegular(), 12.0f * scale));
-                g.drawText (labels[i], cell, juce::Justification::centred);
-            }
+            const auto pill = juce::Rectangle<float> (seg.getX() + halfW * slideT, seg.getY(),
+                                                      halfW, seg.getHeight()).reduced (2.0f * scale);
+            UiPack::NeuPainter::drawRaisedRect (g, pill, pill.getHeight() * 0.32f,
+                                                pal_, themeTokens_.shadowBadge, scale, a, true);
         }
         else
         {
-            for (int i = 0; i < 2; ++i)
-            {
-                const bool on = ((i == 1) == dynamicsExpand_);
-                auto cell = juce::Rectangle<float> (seg.getX() + halfW * (float) i, seg.getY(),
-                                                    halfW, seg.getHeight());
-                if (on)
-                {
-                    g.setColour (pal_.accent.withAlpha (0.90f * a));
-                    g.fillRoundedRectangle (cell.reduced (r.getWidth() * 0.004f),
-                                            cell.getHeight() * 0.28f);
-                    g.setColour (pal_.onAccent.withAlpha (0.95f * a));
-                }
-                else
-                {
-                    g.setColour (pal_.dim.withMultipliedAlpha (a));
-                }
-                g.setFont (MBTheme::font (on ? MBTheme::uiMedium() : MBTheme::uiRegular(), 12.0f * scale));
-                g.drawText (labels[i], cell, juce::Justification::centred);
-            }
             g.setColour (pal_.gridZ.withMultipliedAlpha (a));
             g.drawRoundedRectangle (seg, seg.getHeight() * 0.28f, 1.0f);
+            const auto pill = juce::Rectangle<float> (seg.getX() + halfW * slideT, seg.getY(),
+                                                      halfW, seg.getHeight()).reduced (r.getWidth() * 0.004f);
+            g.setColour (pal_.accent.withAlpha (0.90f * a));
+            g.fillRoundedRectangle (pill, seg.getHeight() * 0.28f);
+        }
+
+        for (int i = 0; i < 2; ++i)
+        {
+            const float activeWeight = (i == 0) ? (1.0f - slideT) : slideT;
+            const auto cell = juce::Rectangle<float> (seg.getX() + halfW * (float) i, seg.getY(),
+                                                      halfW, seg.getHeight());
+            const juce::Colour onCol  = pal_.onAccent.withAlpha (0.96f);
+            const juce::Colour offCol = pal_.dim;
+            g.setColour (offCol.interpolatedWith (onCol, activeWeight).withMultipliedAlpha (a));
+            g.setFont (MBTheme::font (activeWeight > 0.5f ? MBTheme::semiBold() : MBTheme::uiRegular(), 12.0f * scale));
+            g.drawText (labels[i], cell, juce::Justification::centred);
         }
     }
 
     // Approved two-row footer: Compress/Expand + Ratio, Knee + Sidechain.
     for(int k=0;k<3;++k) {
         const auto row=popSliderRect(k);
+        if (! clipBounds.intersects (row.expanded (8.0f * scale)))
+            continue;
         const bool hot=(sliderDrag_==k)||row.contains(lastMousePos_);
         g.setFont(MBTheme::font(MBTheme::uiMedium(),12*scale));
         g.setColour(pal_.dim.withMultipliedAlpha(a));
@@ -973,19 +1062,20 @@ void BandPopover::paint (juce::Graphics& g)
                 g.drawRoundedRectangle (editBox, 5.0f * scale, 1.2f * scale);
             }
             g.setColour (pal_.text.withMultipliedAlpha (a));
-            g.setFont (MBTheme::font (MBTheme::regular(), 12.0f * scale));
+            g.setFont (MBTheme::latinFont (MBTheme::regular(), 12.0f * scale));
             g.drawText (sliderEditText_ + (sliderEditCursorOn_ ? "|" : " "),
                         editBox, juce::Justification::centred, false);
         }
         else
         {
-            g.setFont(MBTheme::font(MBTheme::regular(),12*scale));g.setColour(pal_.text.withMultipliedAlpha(a));
+            g.setFont(MBTheme::latinFont(MBTheme::regular(),12*scale));g.setColour(pal_.text.withMultipliedAlpha(a));
             g.drawText(value,row.withLeft(row.getRight()-64*scale),juce::Justification::centredRight);
         }
     }
 
     // ---- EXPERT 右缘竖排标签（Phase C-5，Pro-MB 对标）----
     const auto er = expertRect();
+    if (clipBounds.intersects (er.expanded (6.0f * scale)))
     {
         UiPack::NeuPainter::drawButton (g, er, pal_, themeTokens_, expertOpen_,
                                         er.contains (lastMousePos_), scale, a, er.getWidth() * 0.3f);
@@ -994,17 +1084,41 @@ void BandPopover::paint (juce::Graphics& g)
         g.setFont (MBTheme::font (expertOpen_ ? MBTheme::uiMedium() : MBTheme::uiRegular(), 12.0f * scale));
 
         const juce::String expLabel = tr ("pop.expert");
-        const juce::String txt = expLabel + (expertOpen_ ? juce::String::fromUTF8 (" \xE2\x96\xBC")
-                                                         : juce::String::fromUTF8 (" \xE2\x96\xB6"));
-        g.saveState();
-        const float ecx = er.getCentreX(), ecy = er.getCentreY();
-        g.addTransform (juce::AffineTransform::rotation (-juce::MathConstants<float>::halfPi, ecx, ecy));
-        g.drawText (txt,
-                    juce::Rectangle<float> (ecx - er.getHeight() * 0.5f,
-                                            ecy - er.getWidth() * 0.5f,
-                                            er.getHeight(), er.getWidth()),
-                    juce::Justification::centred);
-        g.restoreState();
+        if (MBTheme::isCjkMode())
+        {
+            // 中文模式：汉字正立自上而下排列（拒绝旋转 -90° 导致汉字横躺）
+            const int nChars = expLabel.length();
+            const float stepH = 18.0f * scale;
+            const float totalH = (float) (nChars + 1) * stepH;
+            float yCur = er.getCentreY() - totalH * 0.5f;
+            for (int ci = 0; ci < nChars; ++ci)
+            {
+                g.drawText (expLabel.substring (ci, ci + 1),
+                            juce::Rectangle<float> (er.getX(), yCur, er.getWidth(), stepH),
+                            juce::Justification::centred, false);
+                yCur += stepH;
+            }
+            const juce::String arrow = expertOpen_ ? juce::String::fromUTF8 ("\xE2\x97\x80")
+                                                   : juce::String::fromUTF8 ("\xE2\x96\xB6");
+            g.setFont (MBTheme::font (MBTheme::regular(), 9.5f * scale));
+            g.drawText (arrow,
+                        juce::Rectangle<float> (er.getX(), yCur, er.getWidth(), stepH),
+                        juce::Justification::centred, false);
+        }
+        else
+        {
+            const juce::String txt = expLabel + (expertOpen_ ? juce::String::fromUTF8 (" \xE2\x96\xBC")
+                                                             : juce::String::fromUTF8 (" \xE2\x96\xB6"));
+            g.saveState();
+            const float ecx = er.getCentreX(), ecy = er.getCentreY();
+            g.addTransform (juce::AffineTransform::rotation (-juce::MathConstants<float>::halfPi, ecx, ecy));
+            g.drawText (txt,
+                        juce::Rectangle<float> (ecx - er.getHeight() * 0.5f,
+                                                ecy - er.getWidth() * 0.5f,
+                                                er.getHeight(), er.getWidth()),
+                        juce::Justification::centred);
+            g.restoreState();
+        }
     }
 }
 
@@ -1035,7 +1149,10 @@ void BandPopover::paintExpertLayer(juce::Graphics& g)
         for(int i=0;i<(row==1?3:2);++i){const auto r=expertOptionRect((ExpertRow)(row+1),i);const bool on=selected[row]==i;
             UiPack::NeuPainter::drawButton(g,r,pal_,themeTokens_,on,r.contains(lastMousePos_),s,a,4*s);
             g.setColour((on?(themeTokens_.isNeumorphic?pal_.accent:pal_.text):pal_.dim).withMultipliedAlpha(a));
-            g.setFont(MBTheme::font(on?MBTheme::uiMedium():MBTheme::uiRegular(),14*s));
+            const bool isUntranslatedOption = (row == 0 && i == 1) || (row == 1 && i > 0);
+            g.setFont(isUntranslatedOption
+                        ? MBTheme::latinFont(on?MBTheme::uiMedium():MBTheme::uiRegular(),14*s)
+                        : MBTheme::font(on?MBTheme::uiMedium():MBTheme::uiRegular(),14*s));
             g.drawText(options[row][i],r,juce::Justification::centred,false);}}
     const float left=box.getX()+box.getWidth()*.58f;
     g.setColour(pal_.dim.withMultipliedAlpha(a));g.setFont(MBTheme::font(MBTheme::uiMedium(),12*s));

@@ -25,7 +25,7 @@ class SpectrumEngine : public juce::Thread
 {
 public:
     static constexpr int kDisplayPoints = 512;
-    static constexpr juce::uint32 kFrameIntervalMs = 16;
+    static constexpr juce::uint32 kFrameIntervalMs = 15;
 
     SpectrumEngine();
     ~SpectrumEngine() override;

@@ -199,6 +199,7 @@ void Knob::mouseExit  (const juce::MouseEvent&) { hovered_ = false; }
 
 void Knob::advanceStates (double nowMs)
 {
+    const bool wasAnimating = animating_;
     // 三个维度各自独立 Tween，从"当前显示值"起跳，目标变化不打断。
     const double ms = Anim::kKnobMs;
     tweenTo (hoverT_,  nowMs, hovered_        ? 1.0f : 0.0f, ms);
@@ -207,11 +208,9 @@ void Knob::advanceStates (double nowMs)
 
     // R36：把"还在动"上报给宿主，否则空闲降频会把 120ms 渐变切成跳变。
     animating_ = ! (hoverT_.done (nowMs) && downT_.done (nowMs) && rotateT_.done (nowMs));
-
-    // R36：paint() 改用**宿主注入的时钟**，不再自取 juce::Time 实时钟。
-    //   原先 paint 读实时钟、advance 读宿主钟，两套时基在测试虚拟时钟下分叉，
-    //   实际运行也只是"恰好同源"，属于隐患不是保障。
     lastNowMs_ = nowMs;
+    if ((animating_ || wasAnimating) && isVisible())
+        repaint();
 }
 
 // R36 测试钩子：几何量必须与状态无关（Pro-MB 只有亮度/色相变化）。
@@ -324,8 +323,9 @@ bool Knob::keyPressed (const juce::KeyPress& key)
         return true;
     }
 
-    // Enter / 空格 / 双击同等语义：进入文本编辑（精确输入）
-    if (key == juce::KeyPress::returnKey || key == juce::KeyPress::spaceKey)
+    // 删除按空格（spaceKey）弹出输入框的功能（避免在宿主中误触拦截播放/暂停快捷键）；
+    // 旋钮与滑杆统一通过双击进入输入窗口（保留回车键供无障碍键盘操作）。
+    if (key == juce::KeyPress::returnKey)
     {
         openEditor();
         return true;
@@ -452,10 +452,12 @@ void Knob::paint (juce::Graphics& g)
     // ---- Phase C-1：BACK 层（刻度环 + 圆体底），缓存 Image ----
     // 直径变了才重建（主题变化经 setPalette/setKnobDiameter 失效缓存）。
     // 否则直接贴图，省掉每帧 11 根刻度 + 渐变填充。
-    if (backLayerDiameter_ != d)
+    // 直径量化到整数像素：窗口缩放期间避免浮点尾数微变导致每帧重新分配并上传 Direct2D 位图
+    const float qd = std::round (d);
+    if (std::abs (backLayerDiameter_ - qd) >= 1.0f)
     {
-        buildBackLayer (d);
-        backLayerDiameter_ = d;
+        buildBackLayer (qd);
+        backLayerDiameter_ = qd;
     }
     g.drawImageAt (backLayer_, (int) (cx - backLayer_.getWidth() * 0.5f),
                                   (int) (cy - backLayer_.getHeight() * 0.5f));
@@ -585,9 +587,10 @@ void Knob::paint (juce::Graphics& g)
     }
 
     // ---- 数值读数（旋钮下方）----§5.2：偏移旋钮带 "Δ " 前缀
+    // 问题 #2：旋钮下方的数值与单位属于不需要翻译的数字/英文，始终保留原汁原味的 Google Sans Flex 西文字体样式与字号
     juce::String txt = valuePrefix_ + juce::String (value_, decimals_);
     if (suffix_.isNotEmpty()) txt << " " << suffix_;
-    const auto valFont = MBTheme::font (MBTheme::regular(), valueTextSize_>0?valueTextSize_:d * (15.0f / 72.0f));
+    const auto valFont = MBTheme::latinFont (MBTheme::regular(), valueTextSize_>0?valueTextSize_:d * (15.0f / 72.0f));
     if(selectionFeedback_ && hasKeyboardFocus(true)){
         const auto box=juce::Rectangle<float>(3,kb.getBottom(),w-6,valFont.getHeight()+5);
         if(themeTokens_.isNeumorphic)
@@ -622,7 +625,7 @@ void Knob::paint (juce::Graphics& g)
             g.drawRoundedRectangle (box, 5.0f, 1.2f);
         }
         g.setColour (pal_.text);
-        g.setFont (MBTheme::font (MBTheme::regular(), valueTextSize_>0?valueTextSize_:12.0f));
+        g.setFont (MBTheme::latinFont (MBTheme::regular(), valueTextSize_>0?valueTextSize_:12.0f));
         // A2 修复：paint() 只读光标状态，不再翻转（翻转已移到 setEditCursorBlink）
         g.drawText (editText_ + (editCursorOn_ ? "|" : " "), box, juce::Justification::centred);
     }

@@ -40,19 +40,19 @@ bool AnalyzerPanel::clickButton()
 {
     if (! sticky_)
     {
-        // 第一次点击：变 sticky 并保持打开
         sticky_ = true;
         open_ = true;
+        setVisible (true);
     }
     else
     {
-        // 已 sticky：再点 = 收起并解除 sticky
         sticky_ = false;
         open_ = false;
     }
     tween_.start (juce::Time::getMillisecondCounter(), open_ ? 1.0f : 0.0f,
                   Anim::kFadeMs, anim_);
     animTarget_ = open_ ? 1.0f : 0.0f;
+    repaint (panelRect().expanded (36.0f * EditorLayout (hostBounds_).scale).toNearestInt());
     return true;
 }
 
@@ -64,6 +64,7 @@ void AnalyzerPanel::clickOutside()
     sticky_ = false;                 // 点外面 = 完全收起（连 sticky 一起解除）
     tween_.start (juce::Time::getMillisecondCounter(), 0.0f, Anim::kFadeMs, anim_);
     animTarget_ = 0.0f;
+    repaint (panelRect().expanded (36.0f * EditorLayout (hostBounds_).scale).toNearestInt());
 }
 
 bool AnalyzerPanel::advance (double nowMs)
@@ -76,7 +77,9 @@ bool AnalyzerPanel::advance (double nowMs)
         tween_.snapTo (animTarget_);
     }
     if (std::abs (anim_ - prevAnim) > 1.0e-5f)
-        repaint();
+        repaint (panelRect().expanded (36.0f * EditorLayout (hostBounds_).scale).toNearestInt());
+    if (! open_ && anim_ <= Anim::kSnapEps && isVisible())
+        setVisible (false);
     return ! tween_.done (nowMs);
 }
 
@@ -123,7 +126,7 @@ void AnalyzerPanel::clickRow (int row)
     }
     if (onSettingsChanged)
         onSettingsChanged();
-    repaint();
+    repaint (panelRect().expanded (36.0f * EditorLayout (hostBounds_).scale).toNearestInt());
 }
 
 // ---------------- 绘制 ----------------
@@ -157,6 +160,9 @@ void AnalyzerPanel::paint(juce::Graphics& g)
     for(int i=0;i<14;++i){auto cell=optionRect(i);
         UiPack::NeuPainter::drawButton(g,cell,pal_,themeTokens_,on[i],false,s,a,5*s);
         g.setColour((on[i]?(themeTokens_.isNeumorphic?pal_.accent:pal_.text):pal_.dim).withMultipliedAlpha(a));
-        g.setFont(MBTheme::font(on[i]?MBTheme::uiMedium():MBTheme::uiRegular(),(i>=2&&i<6?13.0f:14.0f)*s));
+        const bool isNumericTilt = (i >= 10 && i <= 12);
+        g.setFont(isNumericTilt
+                    ? MBTheme::latinFont(on[i]?MBTheme::uiMedium():MBTheme::uiRegular(),14.0f*s)
+                    : MBTheme::font(on[i]?MBTheme::uiMedium():MBTheme::uiRegular(),(i>=2&&i<6?13.0f:14.0f)*s));
         g.drawText(labels[i],cell.reduced(3*s,0),juce::Justification::centred,false);}
 }

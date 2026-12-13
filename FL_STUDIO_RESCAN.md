@@ -17,7 +17,7 @@
 3. 若以前在多个 VST3 目录安装过 Crunch MB，将多余的 **Crunch MB** 副本移到扫描目录外备份，只保留一个新版。不要删除或修改 imagiro piano。
 4. 在 FL Studio 打开 **Options → Manage plugins**（也可从 File settings 进入 Manage plugins）。
 5. 开启 **Verify plugins** 和 **Rescan previously verified plugins**。若 Crunch MB 曾被记为失败，同时开启 **Rescan plugins with errors**，然后点击 **Find installed plugins**。仅做 Fast scan 不足以更新身份记录。
-6. 找到新扫描的 **Crunch MB**，核对厂商 **Kilo**、格式 **VST3**、类型 **Effect**、版本 **1.0.4**（若界面提供版本栏），路径为上述新版目录。
+6. 找到新扫描的 **Crunch MB**，核对厂商 **Hasil**、格式 **VST3**、类型 **Effect**、版本 **1.0.4**（若界面提供版本栏），路径为上述新版目录。
 7. 在空白测试工程的 Mixer 插槽中，从 **More plugins** 或 **Plugin database → Installed → Effects → VST3** 中选择刚扫描的条目，确认显示 Crunch MB 的四段动态界面。
 8. 再单独加载 imagiro piano，确认仍是它自己的钢琴界面。此共存步骤必须由装有这两个插件的测试者完成。
 9. 旧收藏条目可能仍保存旧身份。先从新扫描的条目确认加载正确，再重新建立 Crunch MB 收藏。需要清理时只备份/移除旧的 **Crunch MB** 数据库条目，不要清空整套 Plugin database，也不要清理 imagiro 的条目。
@@ -36,7 +36,7 @@ FL 数据库收藏不是插件二进制；新版文件覆盖成功不代表旧 `
 | 项目 | 1.0.4 固定值 |
 |---|---|
 | Product | Crunch MB |
-| Vendor | Kilo |
+| Vendor | Hasil |
 | Plugin code | K7mB / 0x4B376D42 |
 | VST2 replacement | Disabled |
 | Windows audio component CID | ABCDEF019182FAEB4B696C6F4B376D42 |

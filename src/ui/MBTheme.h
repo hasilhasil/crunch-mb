@@ -29,7 +29,7 @@ namespace MBTheme
         return UiPack::buildPalettePack ((UiPack::PaletteId) t);
     }
 
-    // 全局统一字体：Google Sans Flex（Regular / Medium / SemiBold / Bold）
+    // 西文主字体：Google Sans Flex（Regular / Medium / SemiBold / Bold）
     inline juce::Typeface::Ptr regular()
     {
         static const juce::Typeface::Ptr face =
@@ -59,6 +59,29 @@ namespace MBTheme
         return face;
     }
 
+    // 中文开源字体：SIL OFL 1.1 思源黑体（Noto Sans SC Regular / Medium / Bold，零版权风险，中西文同源对齐）
+    inline juce::Typeface::Ptr cjkRegular()
+    {
+        static const juce::Typeface::Ptr face =
+            juce::Typeface::createSystemTypefaceFor (BinaryData::NotoSansSCRegular_ttf,
+                                                     BinaryData::NotoSansSCRegular_ttfSize);
+        return face;
+    }
+    inline juce::Typeface::Ptr cjkMedium()
+    {
+        static const juce::Typeface::Ptr face =
+            juce::Typeface::createSystemTypefaceFor (BinaryData::NotoSansSCMedium_ttf,
+                                                     BinaryData::NotoSansSCMedium_ttfSize);
+        return face;
+    }
+    inline juce::Typeface::Ptr cjkBold()
+    {
+        static const juce::Typeface::Ptr face =
+            juce::Typeface::createSystemTypefaceFor (BinaryData::NotoSansSCBold_ttf,
+                                                     BinaryData::NotoSansSCBold_ttfSize);
+        return face;
+    }
+
     inline juce::Typeface::Ptr uiRegular()
     {
         return regular();
@@ -81,17 +104,19 @@ namespace MBTheme
     {
         float h = height * textScaleRef();
         juce::Typeface::Ptr primary = (face != nullptr) ? face : regular();
-        int effectiveStyle = style;
 
         if (cjkModeRef())
         {
-            // 中文模式（zh-CN）视觉字面与字重校准（保持 Google Sans Flex 主字体，不显式改用微软雅黑）：
-            //   1. 汉字方块字面（~90% em）比西文大写（~71% em）偏大，统一按 0.92x 收敛并设 11.2f 清晰度下限；
-            //   2. 收敛过度跳跃的粗体样式，使各面板标签与按钮的笔画胖瘦匀称统一。
-            h = juce::jmax (11.2f, h * 0.92f);
-            if (primary == bold() || primary == semiBold())
-                primary = medium();
-            effectiveStyle &= ~juce::Font::bold;
+            // 中文模式（zh-CN）：仅对需要翻译成中文的文本使用内嵌 SIL OFL 思源黑体（Noto Sans SC）并做 1.05x 字号校准
+            h = juce::jmax (12.6f, h * 1.05f);
+            juce::Typeface::Ptr cjkFace = cjkRegular();
+            if (primary == bold() || (style & juce::Font::bold) != 0)
+                cjkFace = cjkBold();
+            else if (primary == semiBold() || primary == medium())
+                cjkFace = cjkMedium();
+
+            if (cjkFace != nullptr)
+                return juce::Font (juce::FontOptions (h, juce::Font::plain).withTypeface (cjkFace).withFallbackEnabled (true));
         }
         else
         {
@@ -99,8 +124,18 @@ namespace MBTheme
         }
 
         if (primary != nullptr)
-            return juce::Font (juce::FontOptions (h, effectiveStyle).withTypeface (primary).withFallbackEnabled (true));
-        return juce::Font (juce::FontOptions (h, effectiveStyle).withFallbackEnabled (true));
+            return juce::Font (juce::FontOptions (h, style).withTypeface (primary));
+        return juce::Font (juce::FontOptions (h, style));
+    }
+
+    /** 专用于不需要翻译的纯英文标签、背景频谱/增益刻度、旋钮与滑杆数值读数：始终保持原汁原味的 Google Sans Flex 西文字体样式与字号 */
+    inline juce::Font latinFont (juce::Typeface::Ptr face, float height, int style = juce::Font::plain)
+    {
+        const float h = juce::jmax (6.0f, height * textScaleRef());
+        const juce::Typeface::Ptr primary = (face != nullptr) ? face : regular();
+        if (primary != nullptr)
+            return juce::Font (juce::FontOptions (h, style).withTypeface (primary));
+        return juce::Font (juce::FontOptions (h, style));
     }
 
     /** 左上角 CRUNCH MB 品牌标题专用字体：不受语言包缩放或字重校准影响，始终保持原样 */
@@ -109,7 +144,7 @@ namespace MBTheme
         const float h = juce::jmax (6.0f, height * textScaleRef());
         const auto primary = uiMedium();
         if (primary != nullptr)
-            return juce::Font (juce::FontOptions (h, juce::Font::plain).withTypeface (primary).withFallbackEnabled (true));
+            return juce::Font (juce::FontOptions (h, juce::Font::plain).withTypeface (primary));
         return juce::Font (juce::FontOptions (h, juce::Font::plain));
     }
 } // namespace MBTheme

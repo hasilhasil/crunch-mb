@@ -32,6 +32,7 @@ class CrossoverBank
 {
 public:
     void prepare (double sampleRate, int maxBlockSize, int numChannels);
+    void setSampleRate (double sampleRate) noexcept;
     void reset();
 
     // 参数更新（消息线程；Linear 模式内含 FIR 设计——勿上音频线程，PLAN L5）

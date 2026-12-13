@@ -49,7 +49,7 @@ public:
     bool clickButton();
     void clickOutside();
     bool advance (double nowMs);
-    void snapToCurrent() { anim_=animTarget_=open_?1.0f:0.0f;tween_.snapTo(anim_);layoutControls(); }
+    void snapToCurrent() { anim_=animTarget_=open_?1.0f:0.0f;tween_.snapTo(anim_);setVisible(open_);layoutControls(); }
 
     void setHostBounds (juce::Rectangle<int> hostBounds);
     void setTheme (MBTheme::Theme t);
@@ -96,7 +96,8 @@ public:
         autoGain_     = autoGainOn;
         monitorIdx_   = mon;
         syncControls();
-        repaint();
+        if (isVisible())
+            repaint (panelRect().expanded (36.0f).toNearestInt());
     }
 
     // ---- 命中测试 ----

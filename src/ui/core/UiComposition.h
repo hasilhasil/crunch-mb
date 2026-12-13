@@ -103,19 +103,25 @@ namespace UiPack
             return { true, {} };
         }
 
-        /** 原子替换四包组合：先建候选并过门禁，通过后一次性切换 current_ 并保留 previous_ */
+        static constexpr LayoutId boundLayoutForTheme (ThemeId t) noexcept
+        {
+            return (t == ThemeId::Neumorphism) ? LayoutId::Sculpted : LayoutId::Standard;
+        }
+
+        /** 原子替换四包组合：Theme 自动强绑定对应 Layout（Classic -> Standard，Neumorphism -> Sculpted） */
         VerificationVerdict applyPacks (ThemeId themeId,
                                         PaletteId paletteId,
-                                        LayoutId layoutId,
+                                        LayoutId /*ignoredLayoutId*/,
                                         LocaleId localeId)
         {
+            const LayoutId effectiveLayout = boundLayoutForTheme (themeId);
             if (themeId == current_.themeId && paletteId == current_.paletteId
-                && layoutId == current_.layoutId && localeId == current_.localeId)
+                && effectiveLayout == current_.layoutId && localeId == current_.localeId)
             {
                 return { true, "unchanged" };
             }
 
-            UiSnapshot cand = makeSnapshot (themeId, paletteId, layoutId, localeId, nextRevision_);
+            UiSnapshot cand = makeSnapshot (themeId, paletteId, effectiveLayout, localeId, nextRevision_);
             const auto verdict = verifySnapshot (cand);
             if (! verdict.ok)
                 return verdict;
@@ -126,9 +132,9 @@ namespace UiPack
             return verdict;
         }
 
-        VerificationVerdict setThemePack   (ThemeId t)   { return applyPacks (t, current_.paletteId, current_.layoutId, current_.localeId); }
+        VerificationVerdict setThemePack   (ThemeId t)   { return applyPacks (t, current_.paletteId, boundLayoutForTheme (t), current_.localeId); }
         VerificationVerdict setPalettePack (PaletteId p) { return applyPacks (current_.themeId, p, current_.layoutId, current_.localeId); }
-        VerificationVerdict setLayoutPack  (LayoutId l)  { return applyPacks (current_.themeId, current_.paletteId, l, current_.localeId); }
+        VerificationVerdict setLayoutPack  (LayoutId l)  { return applyPacks (l == LayoutId::Sculpted ? ThemeId::Neumorphism : ThemeId::Classic, current_.paletteId, l, current_.localeId); }
         VerificationVerdict setLocalePack  (LocaleId lc) { return applyPacks (current_.themeId, current_.paletteId, current_.layoutId, lc); }
 
         /** 一键应用新拟物套装（Neumorphism Theme + NeuLight/指定配色 + Sculpted 内凹视窗布局） */

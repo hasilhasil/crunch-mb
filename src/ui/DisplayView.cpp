@@ -50,7 +50,7 @@ DisplayView::DisplayView (CrunchMBAudioProcessor& processor)
     linkedDrawer_->onValuesChanged=[this](int index){linkedFeedbackIndex_=index;linkedFeedbackUntilMs_=animNowMs()+2200;ensureTimerRunning();repaint();};
     // Phase A：频段 Popover 拆为独立组件（UI_PLAN_V2 §3.2）
     bandPopover_ = std::make_unique<BandPopover> (proc_);
-    addAndMakeVisible (*bandPopover_);
+    addChildComponent (*bandPopover_);
     bandPopover_->setBounds (getLocalBounds());
     bandPopover_->setHostBounds (getLocalBounds());
     // Phase A：频率输入框拆为独立组件（UI_PLAN_V2 §3.2）
@@ -60,7 +60,7 @@ DisplayView::DisplayView (CrunchMBAudioProcessor& processor)
         if (band >= 0) applyCenterFreq (band, hz);
         else           applyDividerFreq (divider, hz);
     };
-    addAndMakeVisible (*freqInput_);
+    addChildComponent (*freqInput_);
     freqInput_->setBounds (getLocalBounds());
     // Phase A：双层频谱抽为独立类（UI_PLAN_V2 §3.2），但**不是**子组件——
     // 它在下面的 paint() 第 4 位被直接调用，否则会盖住曲线/刻度/分割线等层。
@@ -91,14 +91,14 @@ DisplayView::DisplayView (CrunchMBAudioProcessor& processor)
         analyzerFreeze_  = as.frozen;
         applyAnalyzerSettings();
     }
-    addAndMakeVisible (*analyzerPanel_);
+    addChildComponent (*analyzerPanel_);
     // Phase D-4：Output 自绘面板（同一套 sticky 语义）
     outputPanel_ = std::make_unique<OutputPanel>();
     outputPanel_->setHostBounds (getLocalBounds());
     outputPanel_->onSettingsChanged = [this] { applyOutputSettings(); };
     outputPanel_->onGesture=[this](int index,bool begin){const char* ids[]={"inputGain","outputGain","globalMix"};
         if(auto* parameter=proc_.apvts.getParameter(ids[juce::jlimit(0,2,index)])){if(begin)parameter->beginChangeGesture();else parameter->endChangeGesture();}};
-    addAndMakeVisible (*outputPanel_);
+    addChildComponent (*outputPanel_);
     // 初始化四包正交组合快照（从 processor 持久化状态恢复，默认 Classic + Blue + Standard + EnUS）
     {
         const auto& up = proc_.getUiPackSettings();
@@ -252,6 +252,8 @@ void DisplayView::syncAllTweens()
     }
     for (int e = 0; e < 3; ++e)
         divT_[(size_t) e].snapTo ((e == hoverDividers_) ? 1.0f : 0.0f);
+    lastAbSlotB_ = proc_.isAbSlotB();
+    abSlideTween_.snapTo (lastAbSlotB_ ? 1.0f : 0.0f);
     // Phase A：抽屉与 Popover 的 Tween 归各自组件管
     if (linkedDrawer_ != nullptr)
         linkedDrawer_->snapToCurrent();
@@ -271,11 +273,25 @@ bool DisplayView::advanceTweens (double nowMs)
     }
     for (int e = 0; e < 3; ++e)
         if (! divT_[(size_t) e].done (nowMs))   any = true;
+
+    const bool curAb = proc_.isAbSlotB();
+    if (curAb != lastAbSlotB_)
+    {
+        lastAbSlotB_ = curAb;
+        abSlideTween_.start (nowMs, curAb ? 1.0f : 0.0f, Anim::kSegSlideMs, abSlideTween_.value (nowMs));
+    }
+    if (! abSlideTween_.done (nowMs))
+    {
+        any = true;
+        const EditorLayout lay (getLocalBounds(), composition_.snapshot().layout);
+        repaint (lay.abCompareButton().expanded (6.0f).toNearestInt());
+    }
     return any;
 }
 
 void DisplayView::onSelectedBandChanged (int newBand)
 {
+    curvePathsValid_ = false;
     const double nowMs = animNowMs();
     for (int b = 0; b < Param::kNumBands; ++b)
         tweenTo (selT_[(size_t) b], nowMs, (b == newBand) ? 1.0f : 0.0f, Anim::kFadeMs);
@@ -355,6 +371,8 @@ void DisplayView::applyCompositionSnapshot (bool persistToProcessor)
     }
 
     curvePathsValid_ = false;
+    curveScreenXValid_ = false;
+    globalLabelLocale_ = -1;
     if (spectrumView_ != nullptr)
         spectrumView_->invalidate();
     repaint();
@@ -475,13 +493,40 @@ void DisplayView::uiWakeFromParam (const juce::String& id)
     uiStatePending_ = true;
     if (id.isNotEmpty() && ! pendingParamIds_.contains (id))
         pendingParamIds_.add (id);          // 空 id = 全量同步（音频线程兜底）
-    repaint();
+    // ⚠️ 不在此处直接调全屏 repaint()！
+    //    在 FL Studio 等高刷鼠标事件（125~500Hz）下，每次拖动旋钮都会同步进到这里；
+    //    若每次都把整个 1200×780 画布标脏，会迫使消息线程在同一帧内反复光栅化全屏双层频谱
+    //    与半透明 Popover，导致播放音频时拖旋钮严重卡顿。
+    //    旋钮自身局部刷新已由 Knob::repaint() 完成，全局曲线/面板合并到 60Hz timerCallback 统一刷新。
 }
 
 // 把"参数已变"落到三个副本上。id 只是**选择器**（决定谁需要刷新），
 // 真正的取值仍由各组件向 backend 读——副本不持有第二份真源。
 void DisplayView::syncUiFromParams (bool fullSync)
 {
+    bool chromeTouched = fullSync;
+    if (! fullSync)
+    {
+        for (const auto& id : pendingParamIds_)
+        {
+            if (id == Param::ID::enabled || id == Param::ID::phaseMode
+                || id == Param::ID::xoverSlope || id == Param::ID::linearQuality
+                || id == Param::ID::lookahead || id == Param::ID::oversampling
+                || id == Param::ID::outputGain || id.endsWith ("Mix"))
+            {
+                chromeTouched = true;
+                break;
+            }
+        }
+    }
+    if (chromeTouched)
+    {
+        const EditorLayout lay (getLocalBounds(), composition_.snapshot().layout);
+        repaint (0, 0, getWidth(), juce::roundToInt (lay.topHeight()) + 4);
+        repaint (0, juce::jmax (0, juce::roundToInt (lay.globalTop()) - 4),
+                 getWidth(), getHeight() - juce::jmax (0, juce::roundToInt (lay.globalTop()) - 4));
+    }
+
     // ---- popover（移除提前 break，同帧内多参数变更全部同步）----
     if (bandPopover_ != nullptr && bandPopover_->isOpen())
     {
@@ -603,12 +648,15 @@ void DisplayView::drawGrid (juce::Graphics& g)
     const float bottom = plotBottomPx();
     const float top = plotTopPx();        // #2：网格不伸进顶栏区域
 
-    // 横线：曲线/ Range 增益域（步长严格同右轴刻度：±6→1dB、±12→2dB、±30→10dB）
-    //      0 线用 gridZ 强调（Pro-MB 的 0 基准线）
-    const float R = curveRangeDisplay_;
-    const float step = (R <= 6.5f) ? 1.0f : (R <= 12.5f) ? 2.0f : 10.0f;
-    for (float db = -std::floor (R / step) * step; db <= R + 1.0e-4f; db += step)
+    // 横线：曲线/ Range 增益域（步长按目标量程 curveRangeDb_ 锁定，避免切换量程动画途中网格疏密突变跳闪）
+    const float Rdisp = juce::jmax (0.5f, curveRangeDisplay_);
+    const float Rstep = juce::jmax (0.5f, curveRangeDb_);
+    const float step  = (Rstep <= 6.5f) ? 1.0f : (Rstep <= 12.5f) ? 2.0f : 10.0f;
+    const float maxTick = std::ceil (juce::jmax (Rdisp, Rstep) / step) * step;
+    for (float db = -maxTick; db <= maxTick + 1.0e-4f; db += step)
     {
+        if (std::abs (db) > Rdisp + 1.0e-3f)
+            continue;
         const bool isZero = std::abs (db) < 0.01f;
         drawHairlineH (g, gainToY (db), 0.0f, plotRightPx(),
                        isZero ? pal_.gridZ : pal_.grid);
@@ -623,7 +671,6 @@ void DisplayView::drawGrid (juce::Graphics& g)
         g.fillRect (freqToX (f), top, 1.0f, bottom - top);
 }
 
-// ---------------- 网格缓存 ----------------
 // ---------------- 绘制 ----------------
 void DisplayView::drawBackground (juce::Graphics& g)
 {
@@ -632,11 +679,15 @@ void DisplayView::drawBackground (juce::Graphics& g)
     const auto& snap = composition_.snapshot();
     if (snap.isNeumorphic() || snap.layout.sunkenPlotWell)
     {
-        // 新拟物中央频谱视窗：嵌在 #e0e5ec 底板上的圆角内凹屏幕槽（neu-pressed）
         const EditorLayout l (getLocalBounds(), snap.layout);
         const auto well = l.plotWellRect();
-        const float r = (snap.layout.plotCornerRadius > 0.0f ? snap.layout.plotCornerRadius : snap.theme.radiusLg) * l.scale;
-        UiPack::NeuPainter::drawInsetRect (g, well, r, pal_, snap.theme.insetWell, l.scale, 1.0f, true);
+        if (g.getClipBounds().intersects (well.expanded (4.0f).toNearestInt()))
+        {
+            const float r = (snap.layout.plotCornerRadius > 0.0f ? snap.layout.plotCornerRadius : snap.theme.radiusLg) * l.scale;
+            const juce::Colour base = pal_.bg.interpolatedWith (pal_.track, 0.28f);
+            g.setColour (base);
+            g.fillRoundedRectangle (well, r);
+        }
     }
 }
 
@@ -723,21 +774,43 @@ void DisplayView::drawScales (juce::Graphics& g)
         return juce::Rectangle<float> (x, y, r.getWidth(), h);
     };
 
-    g.setFont (MBTheme::font (MBTheme::regular(), 13.0f * fs));   // #5：字号 10→13（D：随缩放）
+    // 问题 #2：频谱背景刻度与数字保留原英文字体样式（MBTheme::latinFont）
+    g.setFont (MBTheme::latinFont (MBTheme::regular(), 13.0f * fs));   // #5：字号 10→13（D：随缩放）
 
     // 右轴：曲线/Range 增益刻度（accent）
+    // 修复切换量程时上下边界数字“闪现”：
+    //   1) 固定按目标档位 R_target 决定刻度步长 step（不在动画中途突变 1dB -> 2dB -> 10dB）；
+    //   2) 向上/向下多扫一格并在靠近绘图区上下边界时做平滑 alpha 淡入淡出，消除最后一帧突然蹦出的跳变感。
     {
-        const float R = curveRangeDisplay_;
-        const float step = (R <= 6.5f) ? 1.0f : (R <= 12.5f) ? 2.0f : 10.0f;
+        const float Rdisp  = juce::jmax (0.5f, curveRangeDisplay_);
+        const float Rstep  = juce::jmax (0.5f, curveRangeDb_);
+        const float step   = (Rstep <= 6.5f) ? 1.0f : (Rstep <= 12.5f) ? 2.0f : 10.0f;
         const float labelW = sx (56.0f);
         const float labelH = sy (14.0f);
         const float scaleRightX = well.getRight() - 6.0f * fs;
-        for (float db = -std::floor (R / step) * step; db <= R + 1.0e-4f; db += step)
+        const float maxTick = std::ceil (juce::jmax (Rdisp, Rstep) / step) * step;
+
+        for (float db = -maxTick; db <= maxTick + 1.0e-4f; db += step)
         {
+            const float excess = std::abs (db) - Rdisp;
+            if (excess > step * 0.45f)
+                continue;
+
+            // 当刻度线正从上下边缘滑入/滑出视野时，按距离做线性透明度过渡（0 → 1），彻底消除“最后一帧闪现”
+            float edgeAlpha = 1.0f;
+            if (excess > -step * 0.35f && std::abs (Rdisp - Rstep) > 0.02f)
+            {
+                edgeAlpha = juce::jlimit (0.0f, 1.0f, (step * 0.45f - excess) / (step * 0.80f));
+            }
+            if (edgeAlpha <= 0.01f)
+                continue;
+
+            const float rawY = plotBottomPx() - ((db + Rdisp) / (2.0f * Rdisp)) * plotHeightPx();
             const juce::String t = (db > 0.0f ? "+" : "") + juce::String (db, (step < 1.0f ? 1 : 0));
-            g.setColour (std::abs (db) < 1.0e-4f ? pal_.text : pal_.accent);
+            const juce::Colour baseCol = std::abs (db) < 1.0e-4f ? pal_.text : pal_.accent;
+            g.setColour (baseCol.withMultipliedAlpha (edgeAlpha));
             g.drawText (t, clampTextBox (juce::Rectangle<float> (scaleRightX - labelW,
-                                                                 gainToY (db) - labelH * 0.5f,
+                                                                 rawY - labelH * 0.5f,
                                                                  labelW, labelH)),
                         juce::Justification::centredRight);
         }
@@ -752,8 +825,8 @@ void DisplayView::drawScales (juce::Graphics& g)
                                                           sx (48.0f), sy (14.0f))),
                     juce::Justification::centredLeft);
 
-    // 底部频率刻度（常显）
-    g.setFont (MBTheme::font (MBTheme::regular(), 13.0f * fs));
+    // 底部频率刻度（常显，保留原英文字体样式）
+    g.setFont (MBTheme::latinFont (MBTheme::regular(), 13.0f * fs));
     struct FLabel { float f; const char* t; bool bold; };
     for (const auto& l : { FLabel { 50, "50", false }, FLabel { 100, "100", false },
                            FLabel { 200, "200", false }, FLabel { 500, "500", false },
@@ -856,7 +929,7 @@ void DisplayView::drawBandHeaders (juce::Graphics& g)
             for(int j=0;j<4;++j){bool on=j==0?getParamBool("band"+juce::String(b)+"Solo"):j==1?getParamBool("band"+juce::String(b)+"Mute"):j==2?isBandBypassed(b):getParamBool("band"+juce::String(b)+"Delta");
                 auto r=bandButtonRect(b,j);
                 UiPack::NeuPainter::drawCompactCap(g,r,pal_,snap.theme,on,r.contains(lastMousePos_),scale,1.0f,5*scale,false);
-                g.setColour(on?pal_.accent:pal_.dim);g.setFont(MBTheme::font(MBTheme::uiMedium(),13*scale));g.drawText(labels[j],r,juce::Justification::centred);}}
+                g.setColour(on?pal_.accent:pal_.dim);g.setFont(MBTheme::latinFont(MBTheme::uiMedium(),13*scale));g.drawText(labels[j],r,juce::Justification::centred);}}
         if(linkedFeedbackIndex_>=0 && animNowMs()<linkedFeedbackUntilMs_){
             const float edges[]={0,freqToX(cachedX1_),freqToX(cachedX2_),freqToX(cachedX3_),plotRightPx()};
             const float width=juce::jmin(170*scale,edges[b+1]-edges[b]-12*scale);
@@ -875,7 +948,7 @@ void DisplayView::drawBandHeaders (juce::Graphics& g)
                 }
                 g.setColour(pal_.dim.withMultipliedAlpha(alpha));g.setFont(MBTheme::font(MBTheme::uiMedium(),12*scale));
                 g.drawText(labels[linkedFeedbackIndex_],r.withHeight(21*scale),juce::Justification::centred,false);
-                g.setColour(pal_.text.withMultipliedAlpha(alpha));g.setFont(MBTheme::font(MBTheme::uiMedium(),15*scale));
+                g.setColour(pal_.text.withMultipliedAlpha(alpha));g.setFont(MBTheme::latinFont(MBTheme::uiMedium(),15*scale));
                 g.drawText(linkedFeedbackText(b),r.withTrimmedTop(21*scale).reduced(3*scale,0),juce::Justification::centred,false);}}
         // C4+#1+#5：段中心频点 —— 绑在 **Range 填充区最顶边的中点**（= 未压缩基准），
         // 只随 Makeup 改变；Range 参数变化时只动钟型描边，频点不动（用户明确要求）
@@ -981,14 +1054,41 @@ void DisplayView::drawBandHeaders (juce::Graphics& g)
                     g.setColour (pal_.accent.withMultipliedAlpha (0.80f));
                     g.drawRoundedRectangle (box, corner, 1.2f * scale);
                 }
+                // 浮窗第 1 行：翻译段名（中文字体） + 频率数字（原英文字体）分段绘制
+                const juce::String freqPart = fmtHzShort (fcen) + " Hz";
+                const auto l1NameFont = MBTheme::font (MBTheme::semiBold(), 13.0f * scale);
+                const auto l1FreqFont = MBTheme::latinFont (MBTheme::semiBold(), 13.0f * scale);
+                const float wName1 = juce::GlyphArrangement::getStringWidth (l1NameFont, names[b]);
+                const float wFreq1 = juce::GlyphArrangement::getStringWidth (l1FreqFont, freqPart);
+                const float gap1   = 6.0f * scale;
+                const float tot1   = wName1 + gap1 + wFreq1;
+                const auto  row1   = box.withTrimmedTop (5.0f * scale).withHeight (24.0f * scale);
+                const float x1Start = row1.getCentreX() - tot1 * 0.5f;
                 g.setColour (pal_.text);
-                g.setFont (MBTheme::font (MBTheme::semiBold(), 13.0f * scale));
-                g.drawText (l1, box.withTrimmedTop (5.0f * scale).withHeight (24.0f * scale).reduced (8.0f * scale, 0.0f),
-                            juce::Justification::centred, false);
+                g.setFont (l1NameFont);
+                g.drawText (names[b], juce::Rectangle<float> (x1Start, row1.getY(), wName1 + 2.0f, row1.getHeight()),
+                            juce::Justification::centredLeft, false);
+                g.setFont (l1FreqFont);
+                g.drawText (freqPart, juce::Rectangle<float> (x1Start + wName1 + gap1, row1.getY(), wFreq1 + 4.0f, row1.getHeight()),
+                            juce::Justification::centredLeft, false);
+
+                // 浮窗第 2 行：翻译标签（中文字体） + 增益读数（原英文字体）分段绘制
+                const juce::String mkTitle = snap.t ("knob.makeup") + ": ";
+                const juce::String mkVal   = sign + juce::String (mk, 1) + " dB";
+                const auto l2NameFont = MBTheme::font (MBTheme::medium(), 12.5f * scale);
+                const auto l2ValFont  = MBTheme::latinFont (MBTheme::medium(), 12.5f * scale);
+                const float wName2 = juce::GlyphArrangement::getStringWidth (l2NameFont, mkTitle);
+                const float wVal2  = juce::GlyphArrangement::getStringWidth (l2ValFont, mkVal);
+                const float tot2   = wName2 + wVal2;
+                const auto  row2   = box.withTrimmedTop (29.0f * scale).withHeight (23.0f * scale);
+                const float x2Start = row2.getCentreX() - tot2 * 0.5f;
                 g.setColour (pal_.accent);
-                g.setFont (MBTheme::font (MBTheme::medium(), 12.5f * scale));
-                g.drawText (l2, box.withTrimmedTop (29.0f * scale).withHeight (23.0f * scale).reduced (8.0f * scale, 0.0f),
-                            juce::Justification::centred, false);
+                g.setFont (l2NameFont);
+                g.drawText (mkTitle, juce::Rectangle<float> (x2Start, row2.getY(), wName2 + 2.0f, row2.getHeight()),
+                            juce::Justification::centredLeft, false);
+                g.setFont (l2ValFont);
+                g.drawText (mkVal, juce::Rectangle<float> (x2Start + wName2, row2.getY(), wVal2 + 4.0f, row2.getHeight()),
+                            juce::Justification::centredLeft, false);
             }
         }
     }
@@ -1021,12 +1121,14 @@ void DisplayView::drawMeters (juce::Graphics& g)
     g.fillRect (b1, meterY (meterInDb_), barW, bottom - meterY (meterInDb_));
     g.setGradientFill (juce::ColourGradient (pal_.outLevel, 0, top, pal_.accent, 0, bottom, false));
     g.fillRect (b2, meterY (meterOutDb_), barW, bottom - meterY (meterOutDb_));
-    g.setColour (pal_.outLevel);
+    // 问题 #2：IN / OUT 暂留条超过 0 dB（顶到最上方）时变为红色（pal_.accent2），回落后恢复为原有 pal_.outLevel
+    g.setColour (peakInDb_ > 0.0f ? pal_.accent2 : pal_.outLevel);
     g.fillRect (b1, meterY (peakInDb_), barW, 2 * s);
+    g.setColour (peakOutDb_ > 0.0f ? pal_.accent2 : pal_.outLevel);
     g.fillRect (b2, meterY (peakOutDb_), barW, 2 * s);
     const auto now = (juce::uint32) animNowMs();
     if (now >= nextMeterLabelMs_) { labelInDb_ = meterInDb_; labelOutDb_ = meterOutDb_; nextMeterLabelMs_ = now + 250; }
-    g.setFont (MBTheme::font (MBTheme::regular(), 11 * s));
+    g.setFont (MBTheme::latinFont (MBTheme::regular(), 11 * s));
     g.setColour (pal_.text);
     g.drawText (juce::String (labelInDb_, 1), juce::Rectangle<float> { x, l.globalTop() - 24 * s, 22 * s, 16 * s }, juce::Justification::centred, false);
     g.drawText (juce::String (labelOutDb_, 1), juce::Rectangle<float> { x + 22 * s, l.globalTop() - 24 * s, 22 * s, 16 * s }, juce::Justification::centred, false);
@@ -1048,7 +1150,12 @@ void DisplayView::drawTopStrip (juce::Graphics& g)
     g.setFont (brandFont);
     g.setColour (pal_.text);
     g.drawText ("CRUNCH", juce::Rectangle<float> { 30 * s, 0, 75 * s, l.topHeight() }, juce::Justification::centredLeft);
-    const float mbX = 30 * s + juce::GlyphArrangement::getStringWidth (brandFont, "CRUNCH") + 6 * s;
+    if (std::abs (brandCrunchScale_ - s) > 1.0e-4f)
+    {
+        brandCrunchWidth_ = juce::GlyphArrangement::getStringWidth (brandFont, "CRUNCH");
+        brandCrunchScale_ = s;
+    }
+    const float mbX = 30 * s + brandCrunchWidth_ + 6 * s;
     g.setColour (pal_.accent);
     g.drawText ("MB", juce::Rectangle<float> { mbX, 0, 30 * s, l.topHeight() }, juce::Justification::centredLeft);
 
@@ -1056,7 +1163,11 @@ void DisplayView::drawTopStrip (juce::Graphics& g)
     if (snap.isNeumorphic())
         UiPack::NeuPainter::drawButton (g, powerBtnRect_, pal_, snap.theme, ! isPluginEnabled(),
                                         powerBtnRect_.contains (lastMousePos_), s, 1.0f, 8 * s);
-    g.setColour (isPluginEnabled() ? pal_.dim : pal_.accent);
+    // 问题 #2：Classic 主题下默认开启状态为主题色（pal_.accent），跳过插件处理（bypass/disabled）时变成灰色（pal_.dim）；
+    // 新拟物主题保持原有凹槽高亮极性。
+    g.setColour (snap.isNeumorphic()
+                   ? (isPluginEnabled() ? pal_.dim : pal_.accent)
+                   : (isPluginEnabled() ? pal_.accent : pal_.dim));
     const auto c = powerBtnRect_.getCentre();
     juce::Path power;
     power.addCentredArc (c.x, c.y, 7 * s, 7 * s, 0, .6f, juce::MathConstants<float>::twoPi - .6f, true);
@@ -1102,18 +1213,26 @@ void DisplayView::drawTopStrip (juce::Graphics& g)
         g.strokePath (chev, juce::PathStrokeType (1.5f * s, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     }
 
-    // ---- UI #6：② 顶栏 A/B 对比按钮（仅显示 A / B 双字母图标，默认 A 高亮，点击切 B 高亮） ----
+    // ---- UI #6：② 顶栏 A/B 对比按钮（支持 0.26s 柔和阻尼平移动画） ----
     {
         const auto abRect = l.abCompareButton();
         const bool isB    = proc_.isAbSlotB();
-        const float halfW = abRect.getWidth() * 0.5f;
+        if (isB != lastAbSlotB_)
+        {
+            const double nowT = animNowMs();
+            lastAbSlotB_ = isB;
+            abSlideTween_.start (nowT, isB ? 1.0f : 0.0f, Anim::kSegSlideMs, abSlideTween_.value (nowT));
+        }
+        const float slideT = juce::jlimit (0.0f, 1.0f, abSlideTween_.value (animNowMs()));
+        const float halfW  = abRect.getWidth() * 0.5f;
         const juce::Rectangle<float> cellA (abRect.getX(),         abRect.getY(), halfW, abRect.getHeight());
         const juce::Rectangle<float> cellB (abRect.getX() + halfW, abRect.getY(), halfW, abRect.getHeight());
+        const juce::Rectangle<float> slideCell (abRect.getX() + halfW * slideT, abRect.getY(), halfW, abRect.getHeight());
 
         if (snap.isNeumorphic())
         {
             UiPack::NeuPainter::drawInsetRect (g, abRect, 6.0f * s, pal_, snap.theme.insetButton, s, 1.0f, true);
-            const auto activeCell = (isB ? cellB : cellA).reduced (2.2f * s);
+            const auto activeCell = slideCell.reduced (2.2f * s);
             UiPack::NeuPainter::drawCompactCap (g, activeCell, pal_, snap.theme, true, false, s, 1.0f, 4.5f * s, true);
         }
         else
@@ -1123,19 +1242,20 @@ void DisplayView::drawTopStrip (juce::Graphics& g)
             g.setColour (pal_.gridZ);
             g.drawRoundedRectangle (abRect, 6.0f * s, 1.0f * s);
 
-            const auto activeCell = (isB ? cellB : cellA).reduced (2.0f * s);
+            const auto activeCell = slideCell.reduced (2.0f * s);
             g.setColour (pal_.accent.withMultipliedAlpha (0.26f));
             g.fillRoundedRectangle (activeCell, 4.5f * s);
             g.setColour (pal_.accent);
             g.drawRoundedRectangle (activeCell, 4.5f * s, 1.2f * s);
         }
 
-        g.setFont (MBTheme::font (! isB ? MBTheme::bold() : MBTheme::medium(), 13.0f * s));
-        g.setColour (! isB ? (snap.isNeumorphic() ? pal_.onAccent : pal_.accent) : pal_.dim);
+        const juce::Colour onCol = snap.isNeumorphic() ? pal_.onAccent : pal_.accent;
+        g.setFont (MBTheme::latinFont (slideT < 0.5f ? MBTheme::bold() : MBTheme::medium(), 13.0f * s));
+        g.setColour (pal_.dim.interpolatedWith (onCol, 1.0f - slideT));
         g.drawText ("A", cellA, juce::Justification::centred, false);
 
-        g.setFont (MBTheme::font (isB ? MBTheme::bold() : MBTheme::medium(), 13.0f * s));
-        g.setColour (isB ? (snap.isNeumorphic() ? pal_.onAccent : pal_.accent) : pal_.dim);
+        g.setFont (MBTheme::latinFont (slideT >= 0.5f ? MBTheme::bold() : MBTheme::medium(), 13.0f * s));
+        g.setColour (pal_.dim.interpolatedWith (onCol, slideT));
         g.drawText ("B", cellB, juce::Justification::centred, false);
     }
 
@@ -1145,7 +1265,7 @@ void DisplayView::drawTopStrip (juce::Graphics& g)
                                         dropDownOpen_ && ! dropDownThemeMode_ && dropDownParamId_.isEmpty(),
                                         displayRangeBtn_.contains (lastMousePos_), s, 1.0f, 6 * s);
     g.setColour (pal_.dim);
-    g.setFont (MBTheme::font (MBTheme::uiRegular(), 13 * s));
+    const juce::String scalePrefix = snap.t ("top.scalePrefix");
     const juce::String modes[] = {
         snap.t ("top.autoRange"),
         juce::String::fromUTF8 ("±3 dB"),
@@ -1153,7 +1273,29 @@ void DisplayView::drawTopStrip (juce::Graphics& g)
         juce::String::fromUTF8 ("±12 dB"),
         juce::String::fromUTF8 ("±30 dB")
     };
-    g.drawText (modes[displayRangeMode_], displayRangeBtn_.withTrimmedRight (10 * s), juce::Justification::centred);
+    const auto textArea = displayRangeBtn_.withTrimmedRight (12 * s);
+    if (displayRangeMode_ == 0 || ! snap.isCjkLocale())
+    {
+        g.setFont (displayRangeMode_ == 0
+                     ? MBTheme::font (MBTheme::uiRegular(), 12.0f * s)
+                     : MBTheme::latinFont (MBTheme::uiRegular(), 12.0f * s));
+        g.drawText (scalePrefix + modes[displayRangeMode_], textArea, juce::Justification::centred, false);
+    }
+    else
+    {
+        // 中文模式下：「量程：」使用中文字体，后面的「±6 dB」数字保留原英文字体
+        const auto preFont = MBTheme::font (MBTheme::uiRegular(), 12.0f * s);
+        const auto valFont = MBTheme::latinFont (MBTheme::uiRegular(), 12.0f * s);
+        const float wPre   = juce::GlyphArrangement::getStringWidth (preFont, scalePrefix);
+        const float wVal   = juce::GlyphArrangement::getStringWidth (valFont, modes[displayRangeMode_]);
+        const float x0     = textArea.getCentreX() - (wPre + wVal) * 0.5f;
+        g.setFont (preFont);
+        g.drawText (scalePrefix, juce::Rectangle<float> (x0, textArea.getY(), wPre + 2.0f, textArea.getHeight()),
+                    juce::Justification::centredLeft, false);
+        g.setFont (valFont);
+        g.drawText (modes[displayRangeMode_], juce::Rectangle<float> (x0 + wPre, textArea.getY(), wVal + 4.0f, textArea.getHeight()),
+                    juce::Justification::centredLeft, false);
+    }
     const float ax = displayRangeBtn_.getRight() - 7 * s, ay = displayRangeBtn_.getCentreY();
     g.drawLine (ax - 3 * s, ay - 2 * s, ax, ay + 1 * s, s);
     g.drawLine (ax, ay + 1 * s, ax + 3 * s, ay - 2 * s, s);
@@ -1203,7 +1345,14 @@ void DisplayView::drawGlobalBar (juce::Graphics& g)
         Param::ID::linearQuality, Param::ID::lookahead, Param::ID::oversampling
     };
     const auto labelFont = MBTheme::font (MBTheme::uiMedium(), 13 * s);
-    const auto valueFont = MBTheme::font (MBTheme::uiRegular(), 13 * s);
+    const auto valueFont = MBTheme::latinFont (MBTheme::uiRegular(), 13 * s);
+    if (std::abs (globalLabelScale_ - s) > 1.0e-4f || globalLabelLocale_ != (int) snap.localeId)
+    {
+        for (int i = 0; i < 5; ++i)
+            globalLabelWidths_[(size_t) i] = juce::GlyphArrangement::getStringWidth (labelFont, labels[i]);
+        globalLabelScale_  = s;
+        globalLabelLocale_ = (int) snap.localeId;
+    }
     for (int i = 0; i < 5; ++i)
     {
         auto r = l.globalCell (i);
@@ -1224,7 +1373,7 @@ void DisplayView::drawGlobalBar (juce::Graphics& g)
             g.fillRoundedRectangle (r, 4 * s);
         }
         auto text = r.withSizeKeepingCentre (r.getWidth() - (snap.isNeumorphic() ? 10 * s : 0.0f), 20 * s);
-        const float lw = juce::GlyphArrangement::getStringWidth (labelFont, labels[i]);
+        const float lw = globalLabelWidths_[(size_t) i];
         g.setFont (labelFont);
         g.setColour (pal_.dim);
         g.drawText (labels[i], text.withWidth (lw), juce::Justification::centredLeft, false);
@@ -1237,11 +1386,8 @@ void DisplayView::drawGlobalBar (juce::Graphics& g)
         g.drawLine (x - 2 * s, y - s, x, y + s, s);
         g.drawLine (x, y + s, x + 2 * s, y - s, s);
     }
-    const juce::String buttons[3] = {
-        snap.t ("global.analyzer"),
-        snap.t ("global.outPrefix") + juce::String (getParamPhysical (Param::ID::outputGain), 1) + " dB",
-        snap.t ("global.bypass")
-    };
+    const juce::String outPrefix = snap.t ("global.outPrefix");
+    const juce::String outNumber = juce::String (getParamPhysical (Param::ID::outputGain), 1) + " dB";
     for (int i = 5; i < 8; ++i)
     {
         auto r = l.globalCell (i);
@@ -1250,8 +1396,27 @@ void DisplayView::drawGlobalBar (juce::Graphics& g)
                                    : (outputPanel_ != nullptr && outputPanel_->isOpen());
         UiPack::NeuPainter::drawButton (g, r, pal_, snap.theme, active, r.contains (lastMousePos_), s, 1.0f, 6 * s);
         g.setColour (active ? pal_.accent : pal_.text);
-        g.setFont (MBTheme::font (MBTheme::uiMedium(), 13 * s));
-        g.drawText (buttons[i - 5], r, juce::Justification::centred, false);
+        if (i == 6)
+        {
+            // OUT 按钮：「输出 」（翻译文字用中文字体） + 「0.0 dB」（数字保留原英文字体）
+            const auto preFont = MBTheme::font (MBTheme::uiMedium(), 13 * s);
+            const auto numFont = MBTheme::latinFont (MBTheme::uiMedium(), 13 * s);
+            const float wPre   = juce::GlyphArrangement::getStringWidth (preFont, outPrefix);
+            const float wNum   = juce::GlyphArrangement::getStringWidth (numFont, outNumber);
+            const float xStart = r.getCentreX() - (wPre + wNum) * 0.5f;
+            g.setFont (preFont);
+            g.drawText (outPrefix, juce::Rectangle<float> (xStart, r.getY(), wPre + 2.0f, r.getHeight()),
+                        juce::Justification::centredLeft, false);
+            g.setFont (numFont);
+            g.drawText (outNumber, juce::Rectangle<float> (xStart + wPre, r.getY(), wNum + 4.0f, r.getHeight()),
+                        juce::Justification::centredLeft, false);
+        }
+        else
+        {
+            const juce::String btnLabel = (i == 5) ? snap.t ("global.analyzer") : snap.t ("global.bypass");
+            g.setFont (MBTheme::font (MBTheme::uiMedium(), 13 * s));
+            g.drawText (btnLabel, r, juce::Justification::centred, false);
+        }
     }
 }
 
@@ -1407,6 +1572,11 @@ bool DisplayView::drawBlurredBackdrop (juce::Graphics& g, juce::Rectangle<float>
 
 void DisplayView::timerCallback()
 {
+    // 宿主窗口正在被拖拽移动或缩放时（FL Studio / Studio One 每鼠标采样发一次 WM_WINDOWPOSCHANGED），
+    // 完全礼让给操作系统驱动的同步重绘，避免 60Hz 动画重绘与宿主标题栏外框重排争抢消息队列造成标题栏掉队脱节。
+    if (! useTestClock_ && proc_.isWindowDragging())
+        return;
+
     const auto nowMs = animNowMs();
     const double dt = (lastMeterMs_ == 0) ? 1.0 / 60.0
                      : juce::jlimit (0.001, 0.1, (double) (nowMs - lastMeterMs_) / 1000.0);
@@ -1545,6 +1715,7 @@ void DisplayView::timerCallback()
     //     ⚠️ 2026-09-23 修复：早期门控只比对 bandDisplayDb_，导致改 Range 参数后
     //     Range 层 Path 不刷新——用户要切到别的段再切回来才看到变化。
     //   · curvePathsValid_ == false（结构/尺寸/主题/切段）→ 强制重建
+    bool curveRebuilt = false;
     {
         bool needRebuild = ! haveDrawnGain_ || ! curvePathsValid_
                         || std::abs (curveRangeDisplay_ - lastDrawnCurveRange_) > 0.01f;
@@ -1561,8 +1732,12 @@ void DisplayView::timerCallback()
             lastDrawnCurveRange_ = curveRangeDisplay_;
             haveDrawnGain_ = true;
             refreshCurvePaths();
+            curveRebuilt = true;
         }
     }
+    const bool metersBusy = (meterInDb_  > -59.8f) || (meterOutDb_ > -59.8f)
+                         || (peakInDb_   > -59.8f) || (peakOutDb_  > -59.8f);
+    const bool hadUiPending = uiStatePending_;
     // R32：本帧已把当前参数画出去 → 刷新快照，允许下一帧停表。
     snapshotDrawnParams();
     // ---- Phase 5.2 / 5.3：抽屉与 Popover 滑入/收起动画 ----
@@ -1604,28 +1779,53 @@ void DisplayView::timerCallback()
     // （因为 snapshotDrawnParams 在同帧末尾清了 pending），用户看到的仍是
     // "改参数没反应"。
     // ⚠️ 只在真实运行时生效：测试用的虚拟时钟下不动，否则 tickForTest 会失效。
+    // 修复问题 #3：只要 IN/OUT 电平柱或峰值暂留条仍在向 -60 dB 回落中，就保持 60Hz 满帧刷新，
+    // 彻底消除原先因频谱先休眠而把定时器砍到 4Hz，导致 IN 暂留条在底部 30%（约 -42..-60 dB）卡顿跳格的问题！
     if (! useTestClock_)
     {
-        // R36（K2/K3）：旋钮的四态渐变与四个面板的开合动画都要算作"在动"。
-        //   此前 `advanceKnobStates()` 无返回值、面板 `advance()` 的返回值被丢弃，
-        //   120ms 的悬停渐变在 4Hz 巡检下只被采样 0~1 次 → 高亮"啪"地跳。
         const bool knobsBusy = (linkedDrawer_  != nullptr && linkedDrawer_->isKnobAnimating())
                             || (bandPopover_   != nullptr && bandPopover_->isKnobAnimating());
-        const bool idleNow = nowMs>=linkedFeedbackUntilMs_ && ! tweensBusy && ! panelBusy && ! knobsBusy
-                          && ! spectrumHadNewFrame_ && ! uiStatePending_;
+        const bool idleNow = nowMs >= linkedFeedbackUntilMs_ && ! tweensBusy && ! panelBusy && ! knobsBusy
+                          && ! metersBusy && ! spectrumHadNewFrame_ && ! hadUiPending;
         if (idleNow)
             ++idleFrames_;
         else
             idleFrames_ = 0;
 
         if (! idleNow && isTimerRunning())
-            startTimerHz (60);                       // 有正事 → 满帧
+        {
+            if (getTimerInterval() > 20)
+                startTimerHz (60);
+        }
         else if (idleFrames_ >= kIdleHoldFrames && isTimerRunning()
                  && drag_ == DragMode::None)
-            startTimerHz (kIdleHz);                  // 持续空闲 → 降频巡检
+        {
+            if (getTimerInterval() < 100)
+                startTimerHz (kIdleHz);                  // 持续空闲 → 降频巡检
+        }
     }
 
-    repaint();
+    // 精细化脏矩形：常态播放时顶栏与底栏静态区域完全不变；
+    // 当频谱/曲线/电平表无新变化（例如仅在点击二级菜单里的 Compress/Expand 滑块动画或旋钮悬停动画）时，
+    // 不要无条件标脏整个 1200×780 中央绘图区（否则会迫使父窗口与半透明 BandPopover 每帧全量合成重绘，拉低滑块动画帧率）！
+    const bool plotNeedsRepaint = useTestClock_ || spectrumHadNewFrame_ || curveRebuilt || tweensBusy
+                               || metersBusy || hadUiPending || presetMenuOpen_
+                               || dropDownOpen_ || midiLearnActive_
+                               || (nowMs < linkedFeedbackUntilMs_);
+    if (plotNeedsRepaint)
+    {
+        const EditorLayout lay (getLocalBounds(), composition_.snapshot().layout);
+        const int plotTopY = juce::jmax (0, juce::roundToInt (lay.topHeight()) - 2);
+        const int plotBotY = juce::jmin (getHeight(), juce::roundToInt (lay.globalTop()) + 2);
+        if (plotBotY > plotTopY && ! presetMenuOpen_ && ! dropDownOpen_ && ! midiLearnActive_)
+            repaint (0, plotTopY, getWidth(), plotBotY - plotTopY);
+        else
+            repaint();
+    }
+    else
+    {
+        uiStatePending_ = false;
+    }
 }
 
 // ---------------- Phase 4.3：交叉权重 / 曲线 / Range ----------------
@@ -1863,50 +2063,65 @@ float DisplayView::bellWeight (int band, float freq) const
 
 void DisplayView::refreshCurvePaths()
 {
-    // EQ 曲线路径：直接操作成员 Path（clear + lineTo），避免"新建局部 Path 再赋值"
-    // 触发的 COW 拷贝（早期每帧 3 次 Path 分配 + 引用计数搬移）
-    // EQ 曲线路径：直接操作成员 Path（clear + lineTo），避免"新建局部 Path 再赋值"
-    // 触发的 COW 拷贝（早期每帧 3 次 Path 分配 + 引用计数搬移）
-    // EQ 曲线路径：直接操作成员 Path（clear + lineTo），避免"新建局部 Path 再赋值"
-    // 触发的 COW 拷贝（早期每帧 3 次 Path 分配 + 引用计数搬移）
+    if (! curveScreenXValid_)
+    {
+        for (int i = 0; i < kCurvePoints; ++i)
+            curveScreenX_[(size_t) i] = freqToX (curveFreqs_[(size_t) i]);
+        curveScreenXValid_ = true;
+    }
+
     curvePath_.clear();
+    curvePath_.preallocateSpace (kCurvePoints * 3 + 4);
     for (int i = 0; i < kCurvePoints; ++i)
     {
-        const float x = freqToX (curveFreqs_[(size_t) i]);
+        const float x = curveScreenX_[(size_t) i];
         const float yMain = gainToY (curveDb_[(size_t) i]);
         if (i == 0) curvePath_.startNewSubPath (x, yMain);
         else        curvePath_.lineTo (x, yMain);
     }
 
-    // Range 钟型层（#1 修复：**4 段都画**，改任一段 range 参数都即时可见）
-    //   顶边 = baseDb_（未压缩基准，静态），底边 = baseDb_ + bell×range
+    // Range 钟型层：直接复用预计算好的 bandWeights_[b][i] 与 curveScreenX_[i]，
+    // 消除原先每帧 4 × 241 × 2 = 1928 次 std::log() 调用！
     {
+        const int selB = juce::jlimit (0, Param::kNumBands - 1, selectedBand_);
         for (int b = 0; b < 4; ++b)
         {
             const float rangeDb = rangeDisplay_[(size_t) b];
             const bool bypassed = isBandBypassed (b);
+            // Opt 5：drawRangeBell 仅绘制当前选中段的 rangeFillPath_[selB]（T28.2 测试仅读 4 段的 rangeEdgePath_ 边界框）；
+            // 非选中段无需构建 482 顶点的闭合填充多边形，直接削减 75% 的 Range 闭合 Path 构建开销！
+            const bool buildFill = (b == selB) && (! bypassed);
+            const auto& bw = bandWeights_[(size_t) b];
 
             auto& fill = rangeFillPath_[(size_t) b];
             auto& edge = rangeEdgePath_[(size_t) b];
             fill.clear();
             edge.clear();
+            edge.preallocateSpace (kCurvePoints * 3 + 4);
+            if (buildFill)
+                fill.preallocateSpace (kCurvePoints * 6 + 8);
+
             for (int i = 0; i < kCurvePoints; ++i)
             {
-                const float f = curveFreqs_[(size_t) i];
-                const float w = bellWeight (b, f);
-                const float x = freqToX (f);
-                // 操作 #2：Range 填充区的上边界严格跟随当前 EQ 曲线（curveDb_），底边保持静态 Range 边界
-                const float yTop = gainToY (curveDb_[(size_t) i]);
+                const float w    = bw[(size_t) i];
+                const float x    = curveScreenX_[(size_t) i];
                 const float yBot = gainToY (baseDb_[(size_t) i] + w * rangeDb);
-                if (i == 0) { fill.startNewSubPath (x, yTop); edge.startNewSubPath (x, yBot); }
-                else        { fill.lineTo (x, yTop);          edge.lineTo (x, yBot); }
+                if (i == 0)
+                {
+                    if (buildFill) fill.startNewSubPath (x, gainToY (curveDb_[(size_t) i]));
+                    edge.startNewSubPath (x, yBot);
+                }
+                else
+                {
+                    if (buildFill) fill.lineTo (x, gainToY (curveDb_[(size_t) i]));
+                    edge.lineTo (x, yBot);
+                }
             }
-            if (! bypassed)                                  // BYP：只描边
+            if (buildFill)                                   // BYP：只描边
             {
                 for (int i = kCurvePoints - 1; i >= 0; --i)
-                    fill.lineTo (freqToX (curveFreqs_[(size_t) i]),
-                                 gainToY (baseDb_[(size_t) i]
-                                          + bellWeight (b, curveFreqs_[(size_t) i]) * rangeDb));
+                    fill.lineTo (curveScreenX_[(size_t) i],
+                                 gainToY (baseDb_[(size_t) i] + bw[(size_t) i] * rangeDb));
                 fill.closeSubPath();
             }
         }
@@ -2273,8 +2488,17 @@ void DisplayView::applyDividerFreq (int index, float freq)
     cachedX1_ = x1; cachedX2_ = x2; cachedX3_ = x3;
     weightsDirty_ = true;
     curvePathsValid_ = false;
-    syncCurveImmediate();
-    repaint();
+    const bool inTest = useTestClock_;
+    const auto nowMs  = juce::Time::getMillisecondCounter();
+    if (inTest || nowMs - lastDragSyncMs_ >= 14u)
+    {
+        lastDragSyncMs_ = nowMs;
+        syncCurveImmediate();
+        const EditorLayout lay (getLocalBounds(), composition_.snapshot().layout);
+        const int plotTopY = juce::jmax (0, juce::roundToInt (lay.topHeight()) - 2);
+        const int plotBotY = juce::jmin (getHeight(), juce::roundToInt (lay.globalTop()) + 2);
+        repaint (0, plotTopY, getWidth(), plotBotY - plotTopY);
+    }
 }
 
 void DisplayView::applyCenterFreq (int band, float freq)
@@ -2324,8 +2548,17 @@ void DisplayView::applyCenterFreq (int band, float freq)
     cachedX1_ = x1; cachedX2_ = x2; cachedX3_ = x3;
     weightsDirty_ = true;
     curvePathsValid_ = false;
-    syncCurveImmediate();
-    repaint();
+    const bool inTest = useTestClock_;
+    const auto nowMs  = juce::Time::getMillisecondCounter();
+    if (inTest || nowMs - lastDragSyncMs_ >= 14u)
+    {
+        lastDragSyncMs_ = nowMs;
+        syncCurveImmediate();
+        const EditorLayout lay (getLocalBounds(), composition_.snapshot().layout);
+        const int plotTopY = juce::jmax (0, juce::roundToInt (lay.topHeight()) - 2);
+        const int plotBotY = juce::jmin (getHeight(), juce::roundToInt (lay.globalTop()) + 2);
+        repaint (0, plotTopY, getWidth(), plotBotY - plotTopY);
+    }
 }
 
 void DisplayView::toggleBypass (int band, bool forceBypass)
@@ -2531,9 +2764,9 @@ void DisplayView::drawMidiLearnOverlay (juce::Graphics& g)
         g.drawRoundedRectangle (r.expanded (2.0f), 4.0f, 1.5f);
         if (learned)
         {
-            // 已关联：画控制器号徽标
+            // 已关联：画控制器号徽标（CC 编号保持原英文字体）
             const juce::String txt = "CC " + juce::String (midiMap_[id]);
-            g.setFont (MBTheme::font (MBTheme::semiBold(), 8.5f));
+            g.setFont (MBTheme::latinFont (MBTheme::semiBold(), 8.5f));
             const float bw = sx (34.0f), bh = sy (13.0f);
             auto badge = juce::Rectangle<float> (r.getCentreX() - bw * 0.5f,
                                                  r.getY() - bh - sy (3.0f), bw, bh);
@@ -2687,7 +2920,8 @@ bool DisplayView::keyPressed (const juce::KeyPress& key)
 
 void DisplayView::mouseMove (const juce::MouseEvent& e)
 {
-    ensureTimerRunning();      // Phase E-2：悬停可能触发面板开合动画
+    if (useTestClock_)
+        ensureTimerRunning();
     const auto p = e.position;
 
     // Phase：自绘下拉与二级预设菜单的 hover 高亮
@@ -2730,11 +2964,61 @@ void DisplayView::mouseMove (const juce::MouseEvent& e)
         }
     }
     lastMousePos_ = p;
-    if (bandPopover_ != nullptr)
+    if (bandPopover_ != nullptr && bandPopover_->isOpen())
         bandPopover_->setLastMousePos (p);
-    // R36（B3）：标签页与「锁定」按钮的 hover 态需要鼠标位置
     if (linkedDrawer_ != nullptr)
         linkedDrawer_->setLastMousePos (p);
+
+    // 悬停命中状态守卫：只有当悬停的具体按钮/控件发生变化时才对新旧两个小按钮做局部 repaint，
+    // 平时鼠标在窗口上滑过不再产生全屏重绘风暴！
+    {
+        const EditorLayout lay (getLocalBounds(), composition_.snapshot().layout);
+        int newChromeId = -1;
+        juce::Rectangle<float> newChromeRect;
+
+        if (lay.power().contains (p))                 { newChromeId = 1;  newChromeRect = lay.power(); }
+        else if (lay.presetSelector().contains (p))   { newChromeId = 2;  newChromeRect = lay.presetSelector(); }
+        else if (lay.abCompareButton().contains (p))  { newChromeId = 3;  newChromeRect = lay.abCompareButton(); }
+        else if (lay.linkedButton().contains (p))     { newChromeId = 4;  newChromeRect = lay.linkedButton(); }
+        else if (lay.range().contains (p))            { newChromeId = 5;  newChromeRect = lay.range(); }
+        else if (lay.theme().contains (p))            { newChromeId = 6;  newChromeRect = lay.theme(); }
+        else
+        {
+            for (int gi = 0; gi < 8; ++gi)
+            {
+                const auto gc = lay.globalCell (gi);
+                if (gc.contains (p))
+                {
+                    newChromeId   = 10 + gi;
+                    newChromeRect = gc;
+                    break;
+                }
+            }
+            if (newChromeId < 0)
+            {
+                int bb = -1, bj = -1;
+                if (hitTestButton (p, bb, bj) != 0)
+                {
+                    newChromeId   = 30 + bb * 4 + bj;
+                    newChromeRect = bandButtonRect (bb, bj);
+                }
+            }
+        }
+
+        if (newChromeId != lastHoveredChromeId_)
+        {
+            ensureTimerRunning();
+            const float pad = 10.0f * lay.scale;
+            if (! lastHoveredChromeRect_.isEmpty())
+                repaint (lastHoveredChromeRect_);
+            lastHoveredChromeId_   = newChromeId;
+            lastHoveredChromeRect_ = newChromeId >= 0
+                                         ? newChromeRect.expanded (pad).toNearestInt()
+                                         : juce::Rectangle<int>();
+            if (! lastHoveredChromeRect_.isEmpty())
+                repaint (lastHoveredChromeRect_);
+        }
+    }
 
     // ---- R36（B2）：面板只由**点击**打开，取消"鼠标移进检测区就展开" ----
     // 用户实测："底下 global 条的部分菜单检测到鼠标移到检测区域就展开，影响操作"。
@@ -2761,27 +3045,27 @@ void DisplayView::mouseMove (const juce::MouseEvent& e)
     }
     if (newHover != hoverBand_)
     {
+        ensureTimerRunning();
         hoverBand_ = newHover;
         // Phase A：hover 淡入淡出（UI_SPEC §4.2 原话"hover 该段时淡入、移出淡出"）
         const double nowMs = animNowMs();
         for (int b = 0; b < Param::kNumBands; ++b)
             tweenTo (hoverT_[(size_t) b], nowMs, (b == newHover) ? 1.0f : 0.0f, Anim::kFadeMs);
-        repaint();
     }
 
     // C2：分割线 hover/拖动主题色（Phase A：渐变）
     if (div != hoverDividers_)
     {
+        ensureTimerRunning();
         hoverDividers_ = div;
         const double nowMs = animNowMs();
         for (int e = 0; e < 3; ++e)
             tweenTo (divT_[(size_t) e], nowMs, (e == div) ? 1.0f : 0.0f, Anim::kFadeMs);
-        repaint();
     }
 
     // C4：hover 频点 → 置 hoverDotBand_（驱动 tooltip 浮出）
-    if (onDot && hoverDotBand_ != dotBand) { hoverDotBand_ = dotBand; repaint(); }
-    else if (! onDot && hoverDotBand_ != -1) { hoverDotBand_ = -1; repaint(); }
+    if (onDot && hoverDotBand_ != dotBand) { ensureTimerRunning(); hoverDotBand_ = dotBand; }
+    else if (! onDot && hoverDotBand_ != -1) { ensureTimerRunning(); hoverDotBand_ = -1; }
 
     // 光标：#6 用户要求——频点上保持默认指针，不切换样式；分割线仍用左右箭头
     int rbTest = -1; bool lowerTest = true;
@@ -3065,9 +3349,12 @@ void DisplayView::drawDropDown (juce::Graphics& g)
             g.drawRoundedRectangle (r, r.getWidth() * 0.08f, 1.0f);
         }
 
-        g.setFont (MBTheme::font (MBTheme::uiRegular(), 13.0f * s));
         for (int i = 0; i < dropDownCount_; ++i)
         {
+            const bool isUntranslatedItem = globalMode || (i > 0);
+            g.setFont (isUntranslatedItem
+                         ? MBTheme::latinFont (MBTheme::uiRegular(), 13.0f * s)
+                         : MBTheme::font (MBTheme::uiRegular(), 13.0f * s));
             const auto row = juce::Rectangle<float> (r.getX(), r.getY() + rowH * (float) i,
                                                      r.getWidth(), rowH);
             const bool cur = (i == curIdx);
@@ -3133,13 +3420,15 @@ void DisplayView::drawDropDown (juce::Graphics& g)
                         juce::Justification::centredLeft);
         };
 
-        auto drawPackBtn = [&] (int sec, int idx, const juce::String& text, bool active)
+        auto drawPackBtn = [&] (int sec, int idx, const juce::String& text, bool active, bool forceLatin = false)
         {
             const auto br = l.packOptionRect (sec, idx);
             const bool hov = br.contains (lastMousePos_);
             UiPack::NeuPainter::drawButton (g, br, pal_, snap.theme, active, hov, s, 1.0f, 5.0f * s);
             g.setColour (active ? pal_.accent : (hov ? pal_.text : pal_.dim));
-            g.setFont (MBTheme::font (active ? MBTheme::uiMedium() : MBTheme::uiRegular(), 11.5f * s));
+            g.setFont (forceLatin
+                         ? MBTheme::latinFont (active ? MBTheme::uiMedium() : MBTheme::uiRegular(), 11.5f * s)
+                         : MBTheme::font (active ? MBTheme::uiMedium() : MBTheme::uiRegular(), 11.5f * s));
             g.drawText (text, br.reduced (3.0f * s, 0.0f), juce::Justification::centred, false);
         };
 
@@ -3158,21 +3447,18 @@ void DisplayView::drawDropDown (juce::Graphics& g)
         drawPackBtn (1, 0, snap.t ("pack.theme.classic"), snap.themeId == UiPack::ThemeId::Classic);
         drawPackBtn (1, 1, snap.t ("pack.theme.neu"),     snap.themeId == UiPack::ThemeId::Neumorphism);
 
-        // Section 2: Palette Pack (6 items)
+        // Section 2: Palette Pack (6 items — 配色英文代号保留原英文字体)
         drawSectionTitle ("pack.palette", 111.0f);
         const char* palLabels[6] = { "Blue", "Red", "Cream", "NeuLight", "NeuTeal", "NeuDark" };
         for (int i = 0; i < 6; ++i)
-            drawPackBtn (2, i, palLabels[i], (int) snap.paletteId == i);
+            drawPackBtn (2, i, palLabels[i], (int) snap.paletteId == i, true);
 
-        // Section 3: Layout Pack
-        drawSectionTitle ("pack.layout", 187.0f);
-        drawPackBtn (3, 0, snap.t ("pack.layout.standard"), snap.layoutId == UiPack::LayoutId::Standard);
-        drawPackBtn (3, 1, snap.t ("pack.layout.sculpted"), snap.layoutId == UiPack::LayoutId::Sculpted);
+        // 问题 #8：Layout 已随 Classic(Standard) / Neumorphism(Sculpted) 自动强绑定，不再绘制 Layout 选择区
 
-        // Section 4: Locale Pack
-        drawSectionTitle ("pack.locale", 233.0f);
-        drawPackBtn (4, 0, "English", (int) snap.localeId == 0);
-        drawPackBtn (4, 1, juce::String::fromUTF8 ("\xE7\xAE\x80\xE4\xBD\x93\xE4\xB8\xAD\xE6\x96\x87"), (int) snap.localeId == 1);
+        // Section 4: Locale Pack（"English" 保留原英文字体，"简体中文" 用思源黑体）
+        drawSectionTitle ("pack.locale", 187.0f);
+        drawPackBtn (4, 0, "English", (int) snap.localeId == 0, true);
+        drawPackBtn (4, 1, juce::String::fromUTF8 ("\xE7\xAE\x80\xE4\xBD\x93\xE4\xB8\xAD\xE6\x96\x87"), (int) snap.localeId == 1, false);
 
         // Section 5: Rollback
         drawPackBtn (5, 0, snap.t ("pack.rollback"), false);
@@ -3208,12 +3494,6 @@ bool DisplayView::handlePackSwitcherClick (juce::Point<float> p)
         if (l.packOptionRect (2, i).contains (p))
         {
             setPalettePack ((UiPack::PaletteId) i);
-            return true;
-        }
-    for (int i = 0; i < 2; ++i)
-        if (l.packOptionRect (3, i).contains (p))
-        {
-            setLayoutPack ((UiPack::LayoutId) i);
             return true;
         }
     for (int i = 0; i < 2; ++i)
@@ -3504,10 +3784,18 @@ void DisplayView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWh
         return;      // R35（N3）：旋钮/EXPERT/空白上的滚轮一律不落到分频
     }
 
-    // #4 修订：只要在**分区内**滚轮就可改该段大小（不要求 hover 在频点上）
+    // #4 修订 + 问题 #6：在频谱分区操控空间内支持组合键滚轮功能：
+    //   · Ctrl + 滚轮  → 控制该 Band 的 Makeup（补偿增益，±36 dB）
+    //   · Alt  + 滚轮  → 控制该 Band 的 Range（动态范围，±30 dB）
+    //   · Shift + 滚轮 → 细微带阻尼地控制该 Band 左右宽度（约 1.2% 阻尼微调）
+    //   · 普通滚轮      → 标准 6% 步进控制该 Band 左右宽度
+    if (std::abs (wheel.deltaY) < 1.0e-5f)
+        return;
+
     const float W = (float) getWidth();
     const float nx[3] = { freqToX (cachedX1_), freqToX (cachedX2_), freqToX (cachedX3_) };
-    const float edges[5] = { 0.0f, nx[0], nx[1], nx[2], W };
+    const float edges[5] = { 0.0f, nx[0], nx[1], nx[2], plotRightPx() };
+    (void) W;
 
     int band = -1;
     for (int i = 0; i < 4; ++i)
@@ -3515,9 +3803,48 @@ void DisplayView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWh
     if (band < 0)                                   // 落在分割线抓取带/音量表 → 不处理
         return;
 
-    // 滚轮上（deltaY>0）→ 扩宽；下 → 收窄。步进 6%
-    const float k = (wheel.deltaY > 0.0f ? 1.06f : 1.0f / 1.06f);
+    const float dir   = (wheel.deltaY > 0.0f) ? 1.0f : -1.0f;
+    const float mag   = juce::jlimit (0.25f, 3.0f, std::abs (wheel.deltaY));
+    const bool  ctrl  = e.mods.isCtrlDown() || e.mods.isCommandDown();
+    const bool  alt   = e.mods.isAltDown();
+    const bool  shift = e.mods.isShiftDown();
 
+    if (ctrl)
+    {
+        const juce::String mkId = Param::bandMakeup (band);
+        const float stepDb = (shift ? 0.1f : 0.5f) * dir * juce::jmax (1.0f, std::round (mag));
+        const float curMk  = proc_.getBackend().getParamFast (mkId);
+        const float newMk  = juce::jlimit (-36.0f, 36.0f, curMk + stepDb);
+        if (auto* p = proc_.apvts.getParameter (mkId)) p->beginChangeGesture();
+        proc_.getBackend().setParam (mkId, newMk);
+        if (auto* p = proc_.apvts.getParameter (mkId)) p->endChangeGesture();
+        syncCurveImmediate();
+        repaint();
+        return;
+    }
+
+    if (alt)
+    {
+        if (selectedBand_ != band)
+        {
+            selectedBand_ = band;
+            onSelectedBandChanged (band);
+        }
+        const juce::String rgId = Param::bandRange (band);
+        const float stepDb = (shift ? 0.1f : 0.5f) * dir * juce::jmax (1.0f, std::round (mag));
+        const float curRg  = proc_.getBackend().getParamFast (rgId);
+        const float newRg  = juce::jlimit (-30.0f, 30.0f, curRg + stepDb);
+        if (auto* p = proc_.apvts.getParameter (rgId)) p->beginChangeGesture();
+        proc_.getBackend().setParam (rgId, newRg);
+        if (auto* p = proc_.apvts.getParameter (rgId)) p->endChangeGesture();
+        bandRangeDb_[(size_t) band]  = newRg;
+        rangeDisplay_[(size_t) band] = newRg;
+        syncCurveImmediate();
+        repaint();
+        return;
+    }
+
+    // Shift + 滚轮：细微带阻尼控制左右宽度（1.2% 基础步进 + 边界柔性阻尼衰减）；无修饰键保持原 6%
     float x1 = cachedX1_, x2 = cachedX2_, x3 = cachedX3_;
     float lo, hi;
     if (band == 0)      { lo = 20.0f;  hi = x1; }
@@ -3525,6 +3852,18 @@ void DisplayView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWh
     else if (band == 2) { lo = x2;     hi = x3; }
     else                { lo = x3;     hi = 20000.0f; }
     if (hi <= lo) return;
+
+    float k = (dir > 0.0f) ? 1.06f : (1.0f / 1.06f);
+    if (shift)
+    {
+        const float octaves = std::log2 (juce::jmax (1.01f, hi / lo));
+        // 越接近 1 个八度下限或全频带上限，阻尼越强，手感细腻跟手
+        const float damp = (dir < 0.0f)
+                         ? juce::jlimit (0.25f, 1.0f, (octaves - 1.0f) / 1.5f)
+                         : juce::jlimit (0.35f, 1.0f, (9.0f - octaves) / 6.0f);
+        const float stepRatio = 1.0f + 0.012f * damp * juce::jmin (1.5f, mag);
+        k = (dir > 0.0f) ? stepRatio : (1.0f / stepRatio);
+    }
 
     float newLo = lo / k, newHi = hi * k;
     newLo = juce::jmax (20.0f,    newLo);
@@ -3620,6 +3959,9 @@ void DisplayView::mouseDown (const juce::MouseEvent& e)
         closePresetMenu();
         closeDropDown();
         proc_.toggleAbSlot();
+        lastAbSlotB_ = proc_.isAbSlotB();
+        abSlideTween_.start (animNowMs(), lastAbSlotB_ ? 1.0f : 0.0f,
+                             Anim::kSegSlideMs, abSlideTween_.value (animNowMs()));
         syncUiFromParams (true);
         syncCurveImmediate();
         repaint();
@@ -3702,10 +4044,11 @@ void DisplayView::mouseDown (const juce::MouseEvent& e)
             return;
         }
         // Phase C-6：Dynamics 分段按钮（Compress/Expand）
+        // ⚠️ 不要在此处调用 DisplayView 全屏 repaint()！只由 clickDynamicsSeg 标脏分段按钮小矩形并启动 60Hz 丝滑滑块动画。
         if (bandPopover_->hitTestDynamicsSeg (p))
         {
             bandPopover_->clickDynamicsSeg(p.x > bandPopover_->dynamicsSegRect().getCentreX());
-            repaint();
+            ensureTimerRunning();
             return;
         }
         // Phase C-5：EXPERT 展开内容的两行可点（Detector 翻转 / Lookahead 循环）
@@ -4061,7 +4404,6 @@ void DisplayView::mouseDrag (const juce::MouseEvent& e)
         if (k == 0 || k == 1)
         {
             bandPopover_->dragSlider (k, p.x);
-            repaint();
             return;
         }
     }
@@ -4123,8 +4465,16 @@ void DisplayView::mouseDrag (const juce::MouseEvent& e)
                       (newRange + 30.0f) / 60.0f);      // R36（K9）：全量程 60 dB
         bandRangeDb_[(size_t) dragBand_]  = newRange;
         rangeDisplay_[(size_t) dragBand_] = newRange;
-        syncCurveImmediate();
-        repaint();
+        const auto nowMs = juce::Time::getMillisecondCounter();
+        if (useTestClock_ || nowMs - lastDragSyncMs_ >= 14u)
+        {
+            lastDragSyncMs_ = nowMs;
+            syncCurveImmediate();
+            const EditorLayout lay (getLocalBounds(), composition_.snapshot().layout);
+            const int plotTopY = juce::jmax (0, juce::roundToInt (lay.topHeight()) - 2);
+            const int plotBotY = juce::jmin (getHeight(), juce::roundToInt (lay.globalTop()) + 2);
+            repaint (0, plotTopY, getWidth(), plotBotY - plotTopY);
+        }
         return;
     }
 
@@ -4159,8 +4509,16 @@ void DisplayView::mouseDrag (const juce::MouseEvent& e)
         const float newMakeup = juce::jlimit (-36.0f, 36.0f, dragStartMakeup_ + dy * dbPerPx);
         setParamNorm ("band" + juce::String (dragBand_) + "Makeup",
                       (newMakeup + 36.0f) / 72.0f);
-        syncCurveImmediate();
-        repaint();
+        const auto nowMs = juce::Time::getMillisecondCounter();
+        if (useTestClock_ || nowMs - lastDragSyncMs_ >= 14u)
+        {
+            lastDragSyncMs_ = nowMs;
+            syncCurveImmediate();
+            const EditorLayout lay (getLocalBounds(), composition_.snapshot().layout);
+            const int plotTopY = juce::jmax (0, juce::roundToInt (lay.topHeight()) - 2);
+            const int plotBotY = juce::jmin (getHeight(), juce::roundToInt (lay.globalTop()) + 2);
+            repaint (0, plotTopY, getWidth(), plotBotY - plotTopY);
+        }
         return;
     }
 }
@@ -4376,50 +4734,119 @@ void DisplayView::paint (juce::Graphics& g)
     //   + repaint()」——在绘制中再请求绘制，语义混乱且会多一帧无效绘制。
     //   现在时序是：parameterChanged 置脏 → 定时器消费 → 刷新副本 → repaint()。
 
-    drawBackground (g);
-    g.saveState();
-    const auto& snap = composition_.snapshot();
-    if (snap.layout.sunkenPlotWell)
+    const auto clipBounds = g.getClipBounds();
+    const auto& snap      = composition_.snapshot();
+    const EditorLayout chromeLay (getLocalBounds(), snap.layout);
+    const int topBarBot = juce::roundToInt (chromeLay.topHeight()) + 4;
+    const int botBarTop = juce::roundToInt (chromeLay.globalTop()) - 4;
+    const int meterLeft = juce::roundToInt (chromeLay.plotRight()) - 4;
+
+    const int curW = getWidth(), curH = getHeight();
+    const bool rangeSettled = std::abs (curveRangeDisplay_ - curveRangeDb_) < 0.005f;
+    if (curW == staticPlotBgW_ && curH == staticPlotBgH_)
+        staticPlotStableHits_ = juce::jmin (10, staticPlotStableHits_ + 1);
+    else
     {
-        const EditorLayout l (getLocalBounds(), snap.layout);
-        const auto well = l.plotWellRect();
-        const float r = (snap.layout.plotCornerRadius > 0.0f ? snap.layout.plotCornerRadius : snap.theme.radiusLg) * l.scale;
-        juce::Path clip;
-        clip.addRoundedRectangle (well, r);
-        g.reduceClipRegion (clip);
+        staticPlotBgW_ = curW;
+        staticPlotBgH_ = curH;
+        staticPlotStableHits_ = 1;
+    }
+
+    // 稳态（连续 ≥ 4 帧未改窗口尺寸，且量程已完全收敛）下复用单张背景+网格位图缓存，
+    // 省去每帧 60fps 重复光栅化数十条横纵网格线与底板（像素输出 100% 完全等价；缩放风暴期间不分配任何新内存）
+    bool usedStaticBgCache = false;
+    if (! proc_.isWindowDragging() && staticPlotStableHits_ >= 4 && rangeSettled && curW > 0 && curH > 0)
+    {
+        if (! staticPlotBgCache_.isValid()
+            || staticPlotBgCache_.getWidth()  < curW
+            || staticPlotBgCache_.getHeight() < curH)
+        {
+            const int allocW = (curW + 63) & ~63;
+            const int allocH = (curH + 63) & ~63;
+            staticPlotBgCache_ = juce::Image (juce::Image::RGB, allocW, allocH, false);
+            staticPlotBgRev_   = 0;
+        }
+        if (staticPlotBgRev_ != snap.revision
+            || std::abs (staticPlotBgRange_ - curveRangeDisplay_) > 1.0e-4f)
+        {
+            juce::Graphics cg (staticPlotBgCache_);
+            cg.reduceClipRegion (0, 0, curW, curH);
+            drawBackground (cg);
+            cg.saveState();
+            if (snap.layout.sunkenPlotWell)
+                cg.reduceClipRegion (chromeLay.plotWellRect().reduced (1.0f).toNearestInt());
+            else
+                cg.reduceClipRegion (juce::Rectangle<float> (0.0f, plotTopPx(), plotRightPx(), plotHeightPx()).toNearestInt());
+            drawGrid (cg);
+            cg.restoreState();
+            staticPlotBgRev_   = snap.revision;
+            staticPlotBgRange_ = curveRangeDisplay_;
+        }
+        g.drawImage (staticPlotBgCache_,
+                     clipBounds.getX(), clipBounds.getY(), clipBounds.getWidth(), clipBounds.getHeight(),
+                     clipBounds.getX(), clipBounds.getY(), clipBounds.getWidth(), clipBounds.getHeight());
+        usedStaticBgCache = true;
     }
     else
     {
-        g.reduceClipRegion (juce::Rectangle<float> (0.0f, plotTopPx(), plotRightPx(), plotHeightPx()).toNearestInt());
+        staticPlotBgRev_ = 0; // 下次进入稳态时重绘最新尺寸/量程
+        drawBackground (g);
     }
-    drawGrid (g);
-    drawPartitions (g);
-    // 频谱在第 4 位（分区之后、Range/曲线/刻度/分割线/段名/电平表之前）——
-    // 与抽取前的 drawSpectrum(g) 位置一致。⚠️ 不能改成子组件，见 SpectrumView.h
-    if (spectrumView_ != nullptr)
-        spectrumView_->paint (g);
-    drawRangeBell (g);       // Phase 4.3：Range 钟型层
-    drawResponseCurve (g);   // Phase 4.3：仿 EQ 动态总曲线
-    g.restoreState();
-    drawScales (g);          // A3：刻度在上层、100% 不透明
-    drawCrossovers (g);
-    drawBandHeaders (g);
-    // Phase A：抽屉与 Popover 均已整体拆为子组件自绘；
-    // 频率输入框同样是子组件（FreqInputEditor）。
-    drawMeters (g);
-    drawTopStrip (g);
-    drawGlobalBar (g);
-    // Phase D-7：MIDI Learn 高亮覆盖层（最上层，覆盖所有控件）
 
-    // Phase：自绘 TextSelect 下拉（最上层）
+    if (clipBounds.getBottom() > topBarBot - 4 && clipBounds.getY() < botBarTop + 4
+        && clipBounds.getX() < meterLeft + 4)
+    {
+        g.saveState();
+        if (snap.layout.sunkenPlotWell)
+        {
+            const auto well = chromeLay.plotWellRect();
+            // 使用整数矩形裁剪避免软件渲染器每帧对全屏 512 点频谱多边形做昂贵的圆角 Path 扫描线反走样蒙版
+            g.reduceClipRegion (well.reduced (1.0f).toNearestInt());
+        }
+        else
+        {
+            g.reduceClipRegion (juce::Rectangle<float> (0.0f, plotTopPx(), plotRightPx(), plotHeightPx()).toNearestInt());
+        }
+        if (! usedStaticBgCache)
+            drawGrid (g);
+        drawPartitions (g);
+        // 频谱在第 4 位（分区之后、Range/曲线/刻度/分割线/段名/电平表之前）——
+        // 与抽取前的 drawSpectrum(g) 位置一致。⚠️ 不能改成子组件，见 SpectrumView.h
+        if (spectrumView_ != nullptr)
+            spectrumView_->paint (g);
+        drawRangeBell (g);       // Phase 4.3：Range 钟型层
+        drawResponseCurve (g);   // Phase 4.3：仿 EQ 动态总曲线
+        g.restoreState();
 
+        // 修复 #1：在内部网格/频谱/曲线绘制完毕后，用四角奇偶反向遮罩切出丝滑圆角并叠上内凹边框阴影，
+        // 既避免了对 512 点频谱做 ID2D1Layer 几何蒙版，又完美还原新拟物频谱凹槽的四个圆角与内壁立体感！
+        if (snap.isNeumorphic() || snap.layout.sunkenPlotWell)
+        {
+            const auto well = chromeLay.plotWellRect();
+            const float r = (snap.layout.plotCornerRadius > 0.0f ? snap.layout.plotCornerRadius : snap.theme.radiusLg) * chromeLay.scale;
+            UiPack::NeuPainter::drawRoundedWellCornerMaskAndRim (g, well, r, pal_, snap.theme.insetWell, chromeLay.scale);
+        }
+
+        drawScales (g);          // A3：刻度在上层、100% 不透明
+        drawCrossovers (g);
+        drawBandHeaders (g);
+    }
+
+    if (clipBounds.getRight() >= meterLeft)
+        drawMeters (g);
+    if (clipBounds.getY() <= topBarBot)
+        drawTopStrip (g);
+    if (clipBounds.getBottom() >= botBarTop)
+        drawGlobalBar (g);
 }
 
 void DisplayView::resized()
 {
     ensureTimerRunning();      // Phase E-2：尺寸变化需要重建几何
-    // D3：尺寸变化 → 曲线几何全部失效（坐标基于实际像素，必须重建）
-    curvePathsValid_ = false;
+    // D3：尺寸变化 → 曲线几何全部失效
+    curvePathsValid_    = false;
+    curveScreenXValid_  = false;
+    staticPlotStableHits_ = 0;
 
     // Phase A：抽屉/Popover 位置依赖宿主 bounds，尺寸变化时同步
     // 子组件的 bounds 必须铺满父组件——JUCE 按子组件自身 bounds 裁剪绘制，

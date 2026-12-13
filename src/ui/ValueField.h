@@ -61,13 +61,13 @@ public:
             g.setColour(selected?pal_.accent.withAlpha(.16f):pal_.track);g.fillRoundedRectangle(value,5*scale_);
             g.setColour(selected?pal_.accent:pal_.gridZ);g.drawRoundedRectangle(value,5*scale_,scale_);
         }
-        g.setFont(MBTheme::font(MBTheme::uiMedium(),15*scale_));g.setColour(pal_.text);
+        g.setFont(MBTheme::latinFont(MBTheme::uiMedium(),15*scale_));g.setColour(pal_.text);
         if(!editing_)g.drawText(juce::String(value_,decimals_)+" "+unit_,value.reduced(5*scale_,0),juce::Justification::centred,false);
     }
     void resized() override
     {
         editor_.setBounds(valueRect().reduced(2*scale_).toNearestInt());
-        editor_.setFont(MBTheme::font(MBTheme::uiMedium(),15*scale_));
+        editor_.setFont(MBTheme::latinFont(MBTheme::uiMedium(),15*scale_));
         editor_.setColour(juce::TextEditor::backgroundColourId,pal_.surface);
         editor_.setColour(juce::TextEditor::textColourId,pal_.text);
         editor_.setColour(juce::TextEditor::highlightColourId,pal_.accent.withAlpha(.35f));

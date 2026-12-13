@@ -3,6 +3,7 @@
 #include <JuceHeader.h>
 
 #include <atomic>
+#include <vector>
 
 #include "Parameters.h"
 #include "dsp/MultibandDSP.h"
@@ -39,6 +40,7 @@ public:
     bool producesMidi() const override                    { return false; }
     bool isMidiEffect() const override                    { return false; }
     double getTailLengthSeconds() const override          { return 0.0; }
+    juce::VST3ClientExtensions* getVST3ClientExtensions() override { return &vst3Extensions_; }
 
     int getNumPrograms() override                         { return 1; }
     int getCurrentProgram() override                      { return 0; }
@@ -126,6 +128,21 @@ public:
     // ---------- 编辑器开关（懒启动频谱分析，Phase 4.1） ----------
     void setEditorActive (bool active) noexcept;
 
+    // ---------- 窗口移动/缩放模态循环避让 + 尺寸持久化（与 Crunch EQ / Crunch Compressor 同款） ----------
+    // 宿主（FL Studio / Studio One）拖动或缩放插件窗口时走 Windows 模态循环，每鼠标采样发一次
+    // WM_WINDOWPOSCHANGED + 同步 WM_PAINT；在此期间暂停 DisplayView 的 60Hz 动画重绘，
+    // 并将渲染器固定为 GDI Software Renderer（避免 Direct2D DXGI SwapChain 异步提交导致子窗口与宿主上方标题栏脱节）。
+    bool isWindowDragging() const noexcept { return windowDragging_.load (std::memory_order_relaxed); }
+    void setWindowDragging (bool dragging) noexcept { windowDragging_.store (dragging, std::memory_order_relaxed); }
+
+    int  getEditorWidth()  const noexcept { return editorWidth_.load  (std::memory_order_relaxed); }
+    int  getEditorHeight() const noexcept { return editorHeight_.load (std::memory_order_relaxed); }
+    void setEditorSize (int w, int h) noexcept
+    {
+        editorWidth_.store  (w, std::memory_order_relaxed);
+        editorHeight_.store (h, std::memory_order_relaxed);
+    }
+
     /** 测试钩子：按物理值直接设参数（不走 UI）。 */
     void setParamPhysicalForTest (const juce::String& id, float physical);
 
@@ -178,7 +195,20 @@ private:
                           const float* monoPre, const float* monoPost,
                           int numSamples) noexcept;                  // 音频线程
 
-    juce::SpinLock dspLock_;                  // 保护结构切换/prepare 与 processBlock 的并发访问
+    struct LegacyVst3Extensions final : public juce::VST3ClientExtensions
+    {
+        std::vector<juce::String> getCompatibleClasses() const override
+        {
+            return {
+                "56535443524D426372756E6368206D62", // v1.0.1~1.0.3 VST2-style audio CID
+                "ABCDEF019182FAEB4B696C6F43524D42"  // v1.0.0 CRMB native audio CID
+            };
+        }
+    };
+    LegacyVst3Extensions vst3Extensions_;
+
+    juce::SpinLock dspLock_;                  // 仅用于 prepareToPlay / releaseResources / 离线即时切换与音频线程 try-lock 非阻塞同步
+    std::atomic<bool> pendingStructureApply_ { false };
     MultibandDSP dsp_;
     SpectrumEngine spectrumEngine_;           // 后台分析线程 + 无锁三缓冲
     std::unique_ptr<MBBackend> backend_;      // Phase：统一后端 facade（惰性创建）
@@ -213,6 +243,9 @@ private:
     double sampleRate_ = 48000.0;             // prepareToPlay 缓存（勿依赖 getSampleRate：
                                               // 部分宿主/测试路径未调 setPlayConfigDetails）
     int lastLatency_ = -1;
+    std::atomic<bool> windowDragging_ { false };
+    std::atomic<int>  editorWidth_    { 0 };
+    std::atomic<int>  editorHeight_   { 0 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (CrunchMBAudioProcessor)
 };

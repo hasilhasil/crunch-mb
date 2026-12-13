@@ -109,7 +109,8 @@ void LinkedDrawer::setOpen (bool open)
                   Anim::kDrawerMs, anim_);
     animTarget_ = open ? 1.0f : 0.0f;
     layoutKnobs (false);
-    repaint();
+    const float pad = 42.0f * EditorLayout (hostBounds_).scale;
+    repaint (panelRect().expanded (pad).getUnion (buttonRect().expanded (12.0f)).toNearestInt());
 }
 
 void LinkedDrawer::toggle()
@@ -132,13 +133,19 @@ void LinkedDrawer::clickOutside()
 
 bool LinkedDrawer::advance (double nowMs)
 {
+    const float prevAnim = anim_;
     anim_ = tween_.value (nowMs);
     if (std::abs (anim_ - animTarget_) < Anim::kSnapEps)
     {
         anim_ = animTarget_;
         tween_.snapTo (animTarget_);
     }
-    layoutKnobs (false);
+    if (std::abs (anim_ - prevAnim) > 1.0e-5f)
+    {
+        layoutKnobs (false);
+        const float pad = 42.0f * EditorLayout (hostBounds_).scale;
+        repaint (panelRect().expanded (pad).getUnion (buttonRect().expanded (12.0f)).toNearestInt());
+    }
     syncKnobVisibility();
     return ! tween_.done (nowMs);
 }
@@ -165,7 +172,7 @@ void LinkedDrawer::ensureKnobs()
         { "RELEASE",  -900.0,  900.0,  0.0, 1, "ms" },
         { "MAKEUP",    -36.0,   36.0,  0.0, 1, "dB" },
         { "MIX",         0.0,  100.0, 100.0, 0, "%" },
-        { "RANGE",     -60.0,   60.0,   0.0, 1, "dB" },
+        { "RANGE",     -30.0,   30.0,   0.0, 1, "dB" },
     };
 
     for (int k = 0; k < kLinkedKnobs; ++k)
@@ -342,9 +349,6 @@ void LinkedDrawer::paint (juce::Graphics& g)
     g.drawText(tr("linked.title"),juce::Rectangle<float>{r.getX()+18*s,r.getY()+6*s,220*s,30*s},juce::Justification::centredLeft);
     const auto close=closeRect().reduced(8*s);g.setColour(pal_.dim.withMultipliedAlpha(a));
     g.drawLine(close.getX(),close.getY(),close.getRight(),close.getBottom(),1.5f*s);g.drawLine(close.getRight(),close.getY(),close.getX(),close.getBottom(),1.5f*s);
-    g.setFont(MBTheme::font(MBTheme::uiRegular(),12*s));
-    g.drawText(tr("linked.relativeFooter"),juce::Rectangle<float>{r.getX()+18*s,r.getBottom()-30*s,r.getWidth()-165*s,20*s},juce::Justification::centredLeft,false);
-    g.drawText(tr("linked.mixFooter"),juce::Rectangle<float>{r.getRight()-145*s,r.getBottom()-30*s,125*s,20*s},juce::Justification::centredRight,false);
 }
 
 void LinkedDrawer::resized()

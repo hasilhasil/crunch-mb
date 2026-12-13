@@ -83,13 +83,17 @@ void OutputPanel::syncControls()
 }
 bool OutputPanel::clickButton()
 {
-    open_=sticky_=!open_;syncControls();layoutControls();
-    tween_.start(juce::Time::getMillisecondCounter(),open_?1.0f:0.0f,Anim::kFadeMs,anim_);animTarget_=open_?1:0;repaint();return true;
+    open_=sticky_=!open_;
+    if(open_)setVisible(true);
+    syncControls();layoutControls();
+    tween_.start(juce::Time::getMillisecondCounter(),open_?1.0f:0.0f,Anim::kFadeMs,anim_);animTarget_=open_?1:0;
+    repaint(panelRect().expanded(36.0f*EditorLayout(hostBounds_).scale).toNearestInt());return true;
 }
 void OutputPanel::clickOutside()
 {
     if(!open_)return;open_=sticky_=false;layoutControls();
-    tween_.start(juce::Time::getMillisecondCounter(),0,Anim::kFadeMs,anim_);animTarget_=0;repaint();
+    tween_.start(juce::Time::getMillisecondCounter(),0,Anim::kFadeMs,anim_);animTarget_=0;
+    repaint(panelRect().expanded(36.0f*EditorLayout(hostBounds_).scale).toNearestInt());
 }
 bool OutputPanel::advance(double now)
 {
@@ -100,7 +104,8 @@ bool OutputPanel::advance(double now)
     const bool vis=open_||a>=0.004f;
     for(auto& knob:knobs_){knob.setAlpha(a);knob.setVisible(vis);knob.advanceStates(now);knob.setEditCursorBlink((juce::uint32)now);busy|=knob.isAnimating();}
     monitorBox_.setAlpha(a);monitorBox_.setVisible(vis);
-    if(std::abs(anim_-prevAnim)>1.0e-5f)repaint();
+    if(std::abs(anim_-prevAnim)>1.0e-5f)repaint(panelRect().expanded(36.0f*EditorLayout(hostBounds_).scale).toNearestInt());
+    if(!open_&&anim_<=Anim::kSnapEps&&isVisible())setVisible(false);
     return busy;
 }
 bool OutputPanel::hitTestRow(juce::Point<float> p,int& row) const
@@ -110,7 +115,7 @@ bool OutputPanel::hitTestRow(juce::Point<float> p,int& row) const
 void OutputPanel::clickRow(int row)
 {
     if(row==3)globalBypass_=!globalBypass_;else if(row==4)autoGain_=!autoGain_;else return;
-    if(onSettingsChanged)onSettingsChanged();repaint();
+    if(onSettingsChanged)onSettingsChanged();repaint(panelRect().expanded(36.0f*EditorLayout(hostBounds_).scale).toNearestInt());
 }
 void OutputPanel::paint(juce::Graphics& g)
 {

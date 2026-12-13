@@ -24,6 +24,7 @@ namespace Anim
     // ---- 时长常量（毫秒）----
     static constexpr double kDrawerMs   = 250.0;   // LINKED 抽屉滑入（UI_SPEC §5.2）
     static constexpr double kPopoverMs  = 220.0;   // 频段 Popover（略快于抽屉，层次感）
+    static constexpr double kSegSlideMs = 220.0;   // A/B 与 Compress/Expand 分段胶囊平移动画（0.22s + 柔和阻尼曲线）
     static constexpr double kFadeMs     = 160.0;   // hover / 选中 / 按钮列
     static constexpr double kKnobMs     = 120.0;   // 旋钮拖动高亮
     static constexpr double kBlinkMs    = 500.0;   // 光标半周期

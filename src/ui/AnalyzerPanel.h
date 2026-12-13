@@ -59,7 +59,7 @@ public:
 
     /** 每帧推进动画。返回 true 表示仍在动画中。 */
     bool advance (double nowMs);
-    void snapToCurrent() { anim_=animTarget_=open_?1.0f:0.0f;tween_.snapTo(anim_); }
+    void snapToCurrent() { anim_=animTarget_=open_?1.0f:0.0f;tween_.snapTo(anim_);setVisible(open_); }
 
     void setHostBounds (juce::Rectangle<int> hostBounds);
     void setTheme (MBTheme::Theme t) { pal_ = MBTheme::palette (t); repaint(); }

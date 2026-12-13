@@ -8,3 +8,12 @@ cmake-build-*/
 .cache/
 compile_commands.json
 build/_cu/
+
+# build / release / review artifacts
+dist/
+_review/
+builds/
+*.vst3
+*.vst3/
+*.exe
+*.pdb

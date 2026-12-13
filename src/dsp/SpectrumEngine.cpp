@@ -18,11 +18,6 @@ void SpectrumEngine::pushSamples (const float* pre, const float* post, int numSa
     if (pre == nullptr || post == nullptr || numSamples <= 0)
         return;
 
-    // SPSC 单生产者侧：prepareToWrite 无锁，只报告能写入多少——
-    // 消费者停滞时丢样本而非阻塞音频线程。
-    // 2026-10-14：pre/post 必须写入**相同数量**，否则两个 FIFO 填充度会漂移，
-    // 双层频谱的 Pre/Post 两层随时间横向错开（最坏可达 ring 容量）。
-    // 先按两个 FIFO 的剩余空间取 min，再一次性写入。
     const int roomPre  = fifoPre_.getFreeSpace();
     const int roomPost = fifoPost_.getFreeSpace();
     const int toWrite  = juce::jmin (numSamples, juce::jmin (roomPre, roomPost));
@@ -49,6 +44,10 @@ void SpectrumEngine::pushSamples (const float* pre, const float* post, int numSa
 
     fifoPost_.finishedWrite (m1 + m2);
     fifoPre_.finishedWrite (written);
+
+    // 当编辑器打开时立即唤醒分析线程（零轮询滑移，消除 Windows 默认 15.6ms 睡眠粒度将频谱卡成 ~25-30fps 的瓶颈）
+    if (uiActive_.load (std::memory_order_relaxed))
+        notify();
 }
 
 void SpectrumEngine::setUIActive (bool isActive) noexcept
@@ -141,16 +140,21 @@ void SpectrumEngine::analyseTick()
     drain (fifoPost_, ringPost_, analyzerPost_);
 
     const auto nowMs = juce::Time::getMillisecondCounter();
-    if (lastFrameMs_ != 0 && nowMs - lastFrameMs_ < kFrameIntervalMs)
+    if (lastFrameMs_ != 0 && (juce::uint32) (nowMs - lastFrameMs_) < kFrameIntervalMs)
         return;
-    lastFrameMs_ = nowMs;
 
-    // 两个分析器都必须无条件推进——单个短路表达式会饿死右侧那个
+    // 两个分析器都必须无条件推进——单个短路表达式会饿死右侧那个。
+    // ⚠️ 关键修复：只有当 processPendingFrame() 真正成功产出新帧后才更新 lastFrameMs_！
+    //    此前在 processPendingFrame() 之前就提前写死 lastFrameMs_ = nowMs，
+    //    一旦当次唤醒时 FIFO 恰好差几个样本未满 fftSize_，不仅本次空跑，还会白白锁死接下来的 16ms，
+    //    把频谱实际帧率直接腰斩到 20~30fps！
     const bool producedPre  = analyzerPre_.processPendingFrame();
     const bool producedPost = analyzerPost_.processPendingFrame();
 
     if (! (producedPre || producedPost))
         return;
+
+    lastFrameMs_ = nowMs;
 
     if (analyzerPre_.getLastFrameDeltaDb()  < 0.01f
      && analyzerPost_.getLastFrameDeltaDb() < 0.01f)
@@ -268,7 +272,7 @@ void SpectrumEngine::run()
             continue;
         }
 
-        wait (5);   // ~200 唤醒/s，远高于分析所需 ~60Hz
+        wait (4);   // 配合音频侧 notify() 事件唤醒，确保大缓冲/停播衰减期也能稳锁 60fps+ 满帧出图
 
         if (threadShouldExit())
             break;

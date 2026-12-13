@@ -96,9 +96,7 @@ public:
     {
         expertOpen_ = ! expertOpen_;
         layoutKnobs(true);
-        // R35（C-b）：EXPERT 内容现在由 ExpertLayer 子组件绘制，要单独重绘
-        if (expertLayer_ != nullptr) expertLayer_->repaint();
-        repaint();
+        repaintPanel();
     }
 
     /** Phase C-5：EXPERT 展开内容的两行可点区域。 */
@@ -248,6 +246,14 @@ private:
     void applySlider (int k, double v);
     /** Phase：侧链频率循环（Free 模式的高通/低通频率档位）。 */
     void layoutExpertFields();
+    void repaintPanel();
+    void invalidateBackdropCache() noexcept { backdropCacheW_ = 0; backdropCacheH_ = 0; }
+
+    juce::Image backdropCache_;
+    int   backdropCacheW_ = 0, backdropCacheH_ = 0;
+    bool  backdropCacheExpert_ = false;
+    bool  backdropCacheNeu_    = false;
+    juce::uint32 backdropCacheBg_ = 0, backdropCacheAccent_ = 0;
 
     float getParamNorm (const juce::String& id) const;
     float getParamPhysical (const juce::String& id) const;
@@ -299,7 +305,9 @@ private:
     std::array<double, kPopKnobs> values_ {};             // 物理值
     std::array<float,  kPopKnobs> normValues_ {};         // 归一化 0..1
     std::array<double, 5> sliders_ { 4.0, 1.0, 0.0, 0.0, 0.0 };  // Ratio/Knee/Ext/Detector/(Lookahead)
-    bool dynamicsExpand_ = false;      // Phase C-6：false=Compress true=Expand
+    bool  dynamicsExpand_ = false;      // Phase C-6：false=Compress true=Expand
+    float dynamicsSlidePos_ = 0.0f;     // 0.0=Compress(左) .. 1.0=Expand(右)
+    Tween dynamicsTween_;
 
     // Phase：参数访问已统一走 proc_.getBackend()（PLAN Phase 6 / API 规范耦合点 D），
     // 原来这里自持的 paramMap_ 已删除。
